@@ -1,0 +1,6 @@
+build/
+.DS_Store
+*.xcuserstate
+
+# 项目内部笔记（只留本机，不进仓库）
+.workbuddy/

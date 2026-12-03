@@ -1,0 +1,315 @@
+import AppKit
+import Foundation
+
+// MARK: - 文件条目
+
+struct FileItem: Identifiable, Hashable {
+    let url: URL
+    var name: String
+    var isDirectory: Bool
+    var isPackage: Bool = false
+    var isSymlink: Bool = false
+    var isAlias: Bool = false
+    var isApplication: Bool = false
+    var isHidden: Bool = false
+    var size: Int64 = 0
+    var modified: Date = .distantPast
+    var kind: String = ""
+    var tagColors: [Int] = []
+    var linkTarget: String? = nil
+
+    var id: URL { url }
+
+    var isFolderLike: Bool { isDirectory && !isPackage }
+    var ext: String { url.pathExtension.lowercased() }
+}
+
+// MARK: - 目录列表加载（并行读取元数据）
+
+enum FileLoader {
+    private static let probeQueue = DispatchQueue(label: "app.probe", qos: .userInitiated, attributes: .concurrent)
+
+    static let resourceKeys: [URLResourceKey] = [
+        .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .isHiddenKey, .isAliasFileKey,
+        .fileSizeKey, .totalFileSizeKey, .contentModificationDateKey, .localizedTypeDescriptionKey,
+        .fileResourceIdentifierKey, .nameKey, .isApplicationKey, .typeIdentifierKey,
+        .tagNamesKey, .isReadableKey, .fileAllocatedSizeKey
+    ]
+
+    /// 快速列出目录（仅在主线程做一次 readdir + 并行属性填充）
+    static func quickList(_ dir: URL) -> [FileItem] {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: dir.path, isDirectory: &isDir) else { return [] }
+        if !isDir.boolValue { return [makeItem(for: dir, resourceValues: nil)] }
+
+        let entries: [URL]
+        do {
+            entries = try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [])
+        } catch {
+            return []
+        }
+        var items = entries.map { makeItem(for: $0, resourceValues: nil) }
+        fillAttributes(&items)
+        return items
+    }
+
+    /// 只读目录项名（不填充属性），用于首帧快速显示
+    static func quickListHeader(_ dir: URL) -> [FileItem] {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: []) else { return [] }
+        return entries.map { url in
+            var it = FileItem(url: url, name: url.lastPathComponent, isDirectory: false)
+            // 用字典属性快速判断是否为目录（一次系统调用，比读完整属性快得多）
+            var isD: ObjCBool = false
+            if fm.fileExists(atPath: url.path, isDirectory: &isD) {
+                it.isDirectory = isD.boolValue
+            }
+            let ext = url.pathExtension.lowercased()
+            it.isApplication = (ext == "app")
+            it.isPackage = ["app", "appex", "xcodeproj", "bundle", "framework", "playground", "rtfd"].contains(ext)
+            it.name = url.lastPathComponent
+            return it
+        }
+    }
+
+    static func makeItem(for url: URL, resourceValues: URLResourceValues?) -> FileItem {
+        var it = FileItem(url: url, name: url.lastPathComponent, isDirectory: false)
+        apply(resourceValues, to: &it)
+        return it
+    }
+
+    static func apply(_ v: URLResourceValues?, to it: inout FileItem) {
+        guard let v = v else {
+            // 无属性时按扩展名粗略判断
+            it.isDirectory = false
+            return
+        }
+        it.isDirectory = v.isDirectory ?? false
+        it.isPackage = v.isPackage ?? false
+        it.isSymlink = v.isSymbolicLink ?? false
+        it.isAlias = v.isAliasFile ?? false
+        it.isApplication = v.isApplication ?? false
+        it.isHidden = v.isHidden ?? false
+        it.modified = v.contentModificationDate ?? .distantPast
+        it.kind = v.localizedTypeDescription ?? ""
+        // 普通文件用文件大小；包（.app 等）totalFileSize 就代表包内总大小
+        if let t = v.totalFileSize {
+            it.size = Int64(t)
+        } else if let f = v.fileSize {
+            it.size = Int64(f)
+        } else {
+            it.size = 0
+        }
+        it.tagColors = (v.tagNames ?? []).compactMap { tagColorIndex(for: $0) }
+        if let n = v.name, !n.isEmpty { it.name = n }
+    }
+
+    /// 并行把资源属性填进条目
+    /// 包（.app 等）的大小需要累加内部文件，系统对小包不提供 totalFileSize。
+    /// 只对「可浏览的包」做，且放到后台队列，避免拖慢列表。
+    static func packageSize(_ url: URL) -> Int64 {
+        let fm = FileManager.default
+        guard let e = fm.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey],
+                                    options: [.skipsHiddenFiles], errorHandler: { _, _ in true }) else { return 0 }
+        var total: Int64 = 0
+        for case let f as URL in e {
+            if let s = try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize {
+                total += Int64(s)
+            }
+        }
+        return total
+    }
+
+    static func fillAttributes(_ items: inout [FileItem]) {
+        guard !items.isEmpty else { return }
+        let urls = items.map { $0.url }
+        let count = items.count
+        var results = [URLResourceValues?](repeating: nil, count: count)
+        let lock = NSLock()
+        let group = DispatchGroup()
+        let chunk = max(1, count / max(1, ProcessInfo.processInfo.activeProcessorCount * 2))
+        var i = 0
+        while i < count {
+            let start = i
+            let end = min(count, i + chunk)
+            group.enter()
+            probeQueue.async {
+                for k in start..<end {
+                    let v = try? urls[k].resourceValues(forKeys: Set(resourceKeys))
+                    lock.lock(); results[k] = v; lock.unlock()
+                }
+                group.leave()
+            }
+            i = end
+        }
+        group.wait()
+        for k in 0..<count {
+            apply(results[k], to: &items[k])
+        }
+        // 包的大小单独算（系统对小包不返回 totalFileSize）
+        let pkgURLs: [(Int, URL)] = items.indices.compactMap { i in
+            (items[i].isPackage && items[i].size == 0) ? (i, items[i].url) : nil
+        }
+        guard !pkgURLs.isEmpty else { return }
+        var sizes = [Int64](repeating: 0, count: pkgURLs.count)
+        let group2 = DispatchGroup()
+        for (n, pair) in pkgURLs.enumerated() {
+            group2.enter()
+            probeQueue.async {
+                let sz = packageSize(pair.1)
+                lock.lock(); sizes[n] = sz; lock.unlock()
+                group2.leave()
+            }
+        }
+        group2.wait()
+        for (n, pair) in pkgURLs.enumerated() where sizes[n] > 0 {
+            items[pair.0].size = sizes[n]
+        }
+    }
+
+    static func refresh(_ items: [FileItem]) -> [FileItem] {
+        var copy = items
+        for k in copy.indices {
+            if let v = try? copy[k].url.resourceValues(forKeys: Set(resourceKeys)) {
+                apply(v, to: &copy[k])
+            }
+        }
+        return copy
+    }
+
+    /// 标签颜色（AppKit 标签色顺序：灰/绿/紫/蓝/黄/红/橙）
+    static func tagColorIndex(for name: String) -> Int? {
+        let map: [String: Int] = [
+            "Gray": 0, "Green": 1, "Purple": 2, "Blue": 3, "Yellow": 4, "Red": 5, "Orange": 6,
+            "灰色": 0, "绿色": 1, "紫色": 2, "蓝色": 3, "黄色": 4, "红色": 5, "橙色": 6
+        ]
+        return map[name]
+    }
+
+    static func tagColor(_ idx: Int) -> NSColor {
+        let colors: [NSColor] = [
+            NSColor(srgbRed: 0.62, green: 0.62, blue: 0.64, alpha: 1),
+            NSColor(srgbRed: 0.30, green: 0.72, blue: 0.42, alpha: 1),
+            NSColor(srgbRed: 0.60, green: 0.42, blue: 0.82, alpha: 1),
+            NSColor(srgbRed: 0.28, green: 0.58, blue: 0.95, alpha: 1),
+            NSColor(srgbRed: 0.95, green: 0.78, blue: 0.22, alpha: 1),
+            NSColor(srgbRed: 0.92, green: 0.32, blue: 0.30, alpha: 1),
+            NSColor(srgbRed: 0.98, green: 0.58, blue: 0.20, alpha: 1)
+        ]
+        return colors[max(0, min(colors.count - 1, idx))]
+    }
+
+    static func tagName(_ idx: Int) -> String {
+        ["灰", "绿", "紫", "蓝", "黄", "红", "橙"][max(0, min(6, idx))]
+    }
+
+    /// 预览用：目录内条目（最多 limit 条）
+    static func childPreview(of dir: URL, limit: Int = 200) -> [FileItem] {
+        let fm = FileManager.default
+        guard let e = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: []) else { return [] }
+        var items = e.prefix(limit).map { makeItem(for: $0, resourceValues: nil) }
+        fillAttributes(&items)
+        return items
+    }
+}
+
+// MARK: - 排序
+
+enum SortKey: String, CaseIterable, Codable {
+    case name, dateModified, size, kind
+    var label: String {
+        switch self {
+        case .name: return "名称"
+        case .dateModified: return "修改日期"
+        case .size: return "大小"
+        case .kind: return "种类"
+        }
+    }
+}
+
+func sortItems(_ items: [FileItem], key: SortKey, ascending: Bool, foldersFirst: Bool = true) -> [FileItem] {
+    let cmp: (FileItem, FileItem) -> Bool = { a, b in
+        if foldersFirst && a.isDirectory != b.isDirectory { return a.isDirectory }
+        switch key {
+        case .name:
+            let r = a.name.localizedStandardCompare(b.name)
+            if r != .orderedSame { return ascending ? r == .orderedAscending : r == .orderedDescending }
+            return false
+        case .dateModified:
+            if a.modified != b.modified { return ascending ? a.modified < b.modified : a.modified > b.modified }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        case .size:
+            if a.size != b.size { return ascending ? a.size < b.size : a.size > b.size }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        case .kind:
+            if a.kind != b.kind {
+                return ascending ? a.kind.localizedStandardCompare(b.kind) == .orderedAscending
+                                 : a.kind.localizedStandardCompare(b.kind) == .orderedDescending
+            }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+    }
+    return items.sorted(by: cmp)
+}
+
+// MARK: - 格式化
+
+enum Fmt {
+    static let sizeFormatter: ByteCountFormatter = {
+        let f = ByteCountFormatter()
+        f.countStyle = .file
+        f.allowedUnits = [.useAll]
+        f.isAdaptive = true
+        return f
+    }()
+
+    static func fileSize(_ bytes: Int64) -> String {
+        sizeFormatter.string(fromByteCount: max(0, bytes))
+    }
+
+    private static let dateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "yyyy/M/d HH:mm"
+        return f
+    }()
+
+    private static let shortDate: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 HH:mm"
+        return f
+    }()
+
+    static func date(_ d: Date) -> String {
+        if d == .distantPast { return "--" }
+        return dateFormatter.string(from: d)
+    }
+
+    static func relativeDate(_ d: Date) -> String {
+        if d == .distantPast { return "--" }
+        let now = Date()
+        let diff = now.timeIntervalSince(d)
+        if diff < 60 { return "刚刚" }
+        if diff < 3600 { return "\(Int(diff / 60)) 分钟前" }
+        if Calendar.current.isDateInToday(d) { return shortDate.string(from: d) }
+        if Calendar.current.isDateInYesterday(d) { return "昨天 " + shortDate.string(from: d).split(separator: " ").last.map(String.init)! }
+        return dateFormatter.string(from: d)
+    }
+
+    static func count(_ n: Int) -> String {
+        n > 9999 ? String(format: "%.1f万", Double(n) / 10000) : "\(n)"
+    }
+}
+
+// MARK: - 包类型判定
+
+extension FileItem {
+    /// 是不是"可以钻进去看内容"的包（.app / .bundle / .pages 等）
+    var isPackagesOrApp: Bool {
+        isPackage || isApplication
+            || ["app", "appex", "xcodeproj", "bundle", "framework",
+                "playground", "workflow"].contains(ext)
+    }
+}
