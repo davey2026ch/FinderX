@@ -265,6 +265,10 @@ final class MarqueeController: ObservableObject {
             dragging = false
             // 起点必须在文件区内（排除预览栏 / 分隔手柄 / 侧边栏 / 工具栏）
             guard let area = contentArea, area.contains(p) else { return }
+            // 起点在文本框里（重命名输入框 / 地址栏 / 搜索框）= 用户要选文字，不框选。
+            // 列表模式下重命名框前面没有拖拽登记，只靠 `isOnItem` 兜不住：
+            // 那时会一边选文字一边冒出一个框选矩形，还会把选中项改掉。
+            guard !DragTrigger.shared.isTextInputPoint(e.locationInWindow, in: eventWindow) else { return }
             // 起点压在图标/文件名上 = 用户想拖这个是文件，不框选
             guard !isOnItem(p) else { return }
             dragging = true

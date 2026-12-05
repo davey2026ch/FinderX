@@ -35,7 +35,7 @@ xcrun swiftc \
   -swift-version 5 \
   -module-name FinderX \
   -framework AppKit -framework SwiftUI -framework QuickLookUI -framework Quartz \
-  -framework AVKit -framework PDFKit -framework UniformTypeIdentifiers \
+  -framework AVKit -framework AVFoundation -framework PDFKit -framework UniformTypeIdentifiers \
   -framework CoreServices -framework QuickLookThumbnailing \
   $SOURCES \
   -o "$STAGED_APP/Contents/MacOS/$APP_NAME"

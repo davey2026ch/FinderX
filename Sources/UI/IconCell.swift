@@ -28,6 +28,10 @@ struct IconCell: View {
     @FocusState private var fieldFocused: Bool
     /// 防止 onSubmit 与失焦提交重复触发
     @State private var didCommit = false
+    /// 图片 / 视频的内容缩略图（异步生成，拿到之前先显示类型图标）
+    @State private var thumbnail: NSImage?
+    /// 已经为哪个「路径 + 修改时间」请求过缩略图（避免重复请求 / 失败后反复重试）
+    @State private var requestedKey: String?
 
     private var selectedNameColor: Color {
         isSelected ? Color.white : Color(Theme.textPrimary)
@@ -113,6 +117,13 @@ struct IconCell: View {
         // 文件夹可以当投放目标：把别的文件拖到它身上 = 移进去
         .modifier(FolderDropIfNeeded(item: item, tab: tab))
         .contextMenu { menuContent }
+        // 缩略图：格子进入可视区域后再生成（LazyVStack 不会为滚出屏幕的格子调用 onAppear）
+        .onAppear { loadThumbnailIfNeeded() }
+        .onChange(of: item.url) { _, _ in
+            thumbnail = nil
+            requestedKey = nil
+            loadThumbnailIfNeeded()
+        }
     }
 
     @ViewBuilder
@@ -192,6 +203,9 @@ struct IconCell: View {
                 Image(nsImage: SystemIcons.shared.folderIcon(for: item.url))
                     .resizable().interpolation(.high).aspectRatio(contentMode: .fit)
                     .frame(width: iconSize * 0.80, height: iconSize * 0.80)
+            } else if let thumbnail = thumbnail {
+                // 图片 / 视频：直接画内容（一眼看出是什么）
+                thumbnailImage(thumbnail)
             } else {
                 fileGlyph
             }
@@ -228,6 +242,52 @@ struct IconCell: View {
             Image(systemName: IconResolver.symbol(for: item.url, isDirectory: false))
                 .font(.system(size: iconSize * 0.30, weight: .regular))
                 .foregroundColor(tint)
+        }
+    }
+
+    /// 缩略图：居中裁成方形（不留白边），圆角 + 极细描边，视觉重量和 App 图标一致
+    private func thumbnailImage(_ image: NSImage) -> some View {
+        let side = iconSize * 0.78
+        let radius = max(3, side * 0.07)
+        return Image(nsImage: image)
+            .resizable()
+            .interpolation(.high)
+            .aspectRatio(contentMode: .fill)
+            .frame(width: side, height: side)
+            .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .strokeBorder(Color.black.opacity(0.10), lineWidth: 0.5)
+            )
+    }
+
+    /// 这个格子要不要出缩略图。
+    /// App（含替身形式的 App）、文件夹、各种"包"（.pages / .key …）都走各自的图标，
+    /// 只有普通图片 / 视频文件才换成内容预览。
+    private var thumbnailKind: ThumbnailStore.Kind? {
+        guard !item.isApplication, !item.isFolderLike, !item.isPackage else { return nil }
+        return ThumbnailStore.kind(for: item.url)
+    }
+
+    /// 请求缩略图。
+    /// 键里带修改时间：文件被替换 / 编辑后重进目录会重新生成，不会一直显示旧图。
+    private func loadThumbnailIfNeeded() {
+        guard let kind = thumbnailKind else { return }
+        let key = "\(item.url.path)|\(item.modified.timeIntervalSince1970)"
+        // 文件换了（同路径、不同修改时间）：旧图立刻丢掉，避免一直显示上一版
+        if requestedKey != key {
+            requestedKey = key
+            thumbnail = nil
+        }
+        guard thumbnail == nil else { return }
+        let url = item.url
+        // 2x 屏给 2 倍像素，缩到 100pt 左右仍然锐利；再大只是浪费内存
+        let pixel = max(128, iconSize * 0.78 * 2)
+        ThumbnailStore.shared.thumbnail(for: url, modified: item.modified,
+                                        kind: kind, pixelSize: pixel) { image in
+            // 请求发出后文件又变了 → 这张已经过期，丢掉
+            guard requestedKey == key, let image = image else { return }
+            thumbnail = image
         }
     }
 

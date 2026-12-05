@@ -934,6 +934,136 @@ extension SelfTests {
         }
     }
 
+    /// testRenameFieldNoDrag
+    func testRenameFieldNoDrag() {
+        print("\n=== 12zy. 重命名输入框里拖动 = 选文字，不能拉起文件拖拽（用户反馈） ===")
+        // 用户反馈：重命名文件夹时在输入框里按住左键轻轻一拖，
+        // 名字变成「PlayerX/Users/davey/Downloads/PlayerX」。
+        // 根因：输入框正好压在同一格「文件名」的拖拽区上（同一份几何），
+        // 而 DragTrigger 是应用级事件监听、只看坐标不看命中视图，
+        // 于是"在框里选文字"被当成"拖这个文件"拉起了拖拽会话；
+        // 松手时投放目标又是这块输入框，文本编辑器接过 file-url 就把路径写进框里。
+        MarqueeProbe.enabled = true
+        MarqueeProbe.reset()
+
+        let dir = tmp.appendingPathComponent("rename-drag")
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let target = dir.appendingPathComponent("PlayerX")
+        try? fm.createDirectory(at: target, withIntermediateDirectories: true)
+        try? "x".write(to: dir.appendingPathComponent("other.txt"), atomically: true, encoding: .utf8)
+
+        let wc = FolderWindowController(paths: [dir], selectedIndex: 0)
+        guard let win = wc.window else {
+            check("重命名拖拽：能创建真实窗口", false)
+            MarqueeProbe.enabled = false
+            return
+        }
+        let tab = wc.state.tabs[0]
+        win.orderFront(nil)
+        pump(1.2)
+        waitForLoad(tab)
+
+        guard let (cellURL, cell) = MarqueeProbe.itemFrames.first(where: {
+            $0.key.lastPathComponent == "PlayerX"
+        }) else {
+            check("重命名拖拽：能拿到目标格子的几何", false, "\(MarqueeProbe.itemFrames.keys)")
+            win.orderOut(nil)
+            MarqueeProbe.enabled = false
+            return
+        }
+
+        // 进入重命名（和用户点两次名字的效果一致）
+        tab.selectedURLs = [cellURL]
+        tab.renameDraft = "PlayerX"
+        tab.renamingURL = cellURL
+        pump(0.6)
+
+        // 找真实的重命名输入框：可编辑、内容是原名
+        let fields = editableFields(in: win.contentView)
+        guard let field = fields.first(where: { $0.stringValue == "PlayerX" }) else {
+            check("重命名时出现了可编辑输入框", false, "找到 \(fields.map { $0.stringValue })")
+            win.orderOut(nil)
+            MarqueeProbe.enabled = false
+            return
+        }
+        let fieldRect = field.convert(field.bounds, to: nil)
+        check("输入框位置合理", fieldRect.width > 20 && fieldRect.height > 8, NSStringFromRect(fieldRect))
+
+        var started: [[URL]] = []
+        let original = DragTrigger.shared.sessionStarter
+        DragTrigger.shared.sessionStarter = { urls, _, _ in started.append(urls) }
+        defer { DragTrigger.shared.sessionStarter = original }
+
+        let p = NSPoint(x: fieldRect.midX, y: fieldRect.midY)
+        // 这块位置本身仍然是"拖拽区"（框选不会在这里误起框），
+        // 所以修复只能靠 DragTrigger 认出"这是文本框"，不能靠撤掉登记
+        check("输入框所在的格子仍登记着拖拽区", DragTrigger.shared.hasRegionForTest(at: p, in: win))
+
+        feedMouse(.leftMouseDown, at: p, in: win)
+        feedMouse(.leftMouseDragged, at: NSPoint(x: p.x + 10, y: p.y), in: win)
+        feedMouse(.leftMouseUp, at: NSPoint(x: p.x + 10, y: p.y), in: win)
+        pump(0.15)
+
+        check("输入框里拖动不会拉起文件拖拽", started.isEmpty, "拉起 \(started.count) 次")
+        check("输入框里的文字没被写成路径", field.stringValue == "PlayerX", field.stringValue)
+        check("重命名状态没被拖拽打断", tab.renamingURL == cellURL)
+
+        // 反向：结束重命名后，同一格图标上拖动照旧能拖这个文件（不能过度拦截）
+        tab.cancelRename()
+        pump(0.3)
+        started.removeAll()
+        let iconSize = wc.state.iconSize
+        let iconPoint = windowPoint(fromGlobal: CGPoint(x: cell.midX,
+                                                       y: cell.minY + 6 + iconSize * 0.78 / 2))
+        feedMouse(.leftMouseDown, at: iconPoint, in: win)
+        feedMouse(.leftMouseDragged, at: NSPoint(x: iconPoint.x + 40, y: iconPoint.y + 20), in: win)
+        feedMouse(.leftMouseUp, at: NSPoint(x: iconPoint.x + 40, y: iconPoint.y + 20), in: win)
+        check("图标上拖动仍正常起拖", started.first?.first?.lastPathComponent == "PlayerX",
+              "\(started.first?.map { $0.lastPathComponent } ?? [])")
+
+        // 列表模式：重命名框前面**没有**拖拽登记（那层 overlay 在重命名时被撤掉了），
+        // 所以框选控制器必须自己认出"这是文本框"，否则会一边选文字一边冒出框选矩形。
+        tab.viewMode = .list
+        pump(0.9)
+        tab.selectedURLs = [cellURL]
+        tab.renameDraft = "PlayerX"
+        tab.renamingURL = cellURL
+        pump(0.6)
+        guard let listField = editableFields(in: win.contentView).first(where: { $0.stringValue == "PlayerX" }),
+              let ctrl = MarqueeProbe.controller(for: win) else {
+            check("列表模式：能找到重命名框和框选控制器", false)
+            MarqueeProbe.enabled = false
+            win.orderOut(nil)
+            return
+        }
+        ctrl.update(itemFrames: MarqueeProbe.itemFrames, hitRects: MarqueeProbe.hitRects,
+                    viewOrigin: MarqueeProbe.viewFrame.origin, area: MarqueeProbe.viewFrame,
+                    windowRect: MarqueeProbe.viewWindowRect)
+        let lr = listField.convert(listField.bounds, to: nil)
+        let lp = NSPoint(x: lr.midX, y: lr.midY)
+        if let e = mouseEvent(.leftMouseDown, at: lp, in: win) { ctrl.handleForTest(e) }
+        if let e = mouseEvent(.leftMouseDragged, at: NSPoint(x: lp.x + 12, y: lp.y - 6), in: win) {
+            ctrl.handleForTest(e)
+        }
+        check("列表模式：重命名框里拖动不会冒出框选矩形", ctrl.rect == nil,
+              ctrl.rect.map { NSStringFromRect($0) } ?? "nil")
+        check("列表模式：拖动没改掉选中项", tab.selectedURLs.count == 1,
+              "\(tab.selectedURLs.count)")
+        if let e = mouseEvent(.leftMouseUp, at: lp, in: win) { ctrl.handleForTest(e) }
+
+        MarqueeProbe.enabled = false
+        win.orderOut(nil)
+    }
+
+    /// 自检用：窗口里所有可编辑的文本框（重命名框、地址栏编辑态、搜索框…）
+    private func editableFields(in view: NSView?) -> [NSTextField] {
+        guard let view = view else { return [] }
+        var out: [NSTextField] = []
+        if let tf = view as? NSTextField, tf.isEditable { out.append(tf) }
+        for sub in view.subviews { out.append(contentsOf: editableFields(in: sub)) }
+        return out
+    }
+
     /// 自检用：一个屏幕外的窗口 + 里面同样大小的 contentView
     private func makeOffscreenDragWindow() -> NSWindow? {
         let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 320),

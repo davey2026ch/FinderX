@@ -81,6 +81,32 @@ final class DragTrigger {
         }
     }
 
+    /// 这个窗口坐标点是不是落在**正在编辑的文本框**里。
+    ///
+    /// 为什么必须判断：重命名时输入框正好压在同一格文件名的拖拽区上（同一份几何），
+    /// 而 `DragTrigger` 是应用级事件监听，只看坐标、不看 hitTest ——
+    /// 用户在输入框里按下左键往旁边轻轻一拖，就被当成"拖这个文件"拉起了拖拽会话；
+    /// 松手时投放目标又是这块输入框，文本编辑器接过 file-url 直接把它写进框里。
+    /// 于是名字变成「PlayerX/Users/davey/Downloads/PlayerX」（用户反馈）。
+    /// 在文本框里拖动必须是"选文字"，所以拖拽起点和框选起点都要绕开这里。
+    func isTextInputPoint(_ p: NSPoint, in win: NSWindow) -> Bool {
+        if let content = win.contentView {
+            var v = content.hitTest(content.convert(p, from: nil))
+            while let cur = v {
+                if let tf = cur as? NSTextField { return tf.isEditable }
+                if let tv = cur as? NSTextView { return tv.isEditable }
+                v = cur.superview
+            }
+        }
+        // 兜底：field editor 是窗口的 firstResponder，个别情况下命中测试会落回
+        // SwiftUI 的宿主视图而不是文本框本身。按"焦点窗口的编辑器矩形"再判一次。
+        if let tv = win.firstResponder as? NSTextView, tv.isEditable,
+           tv.convert(tv.bounds, to: nil).contains(p) { return true }
+        if let tf = win.firstResponder as? NSTextField, tf.isEditable,
+           tf.convert(tf.bounds, to: nil).contains(p) { return true }
+        return false
+    }
+
     private func handle(_ e: NSEvent) {
         guard let win = e.window else { return }
         let p = e.locationInWindow
@@ -90,6 +116,13 @@ final class DragTrigger {
             active = nil
             dragging = false
             prune()
+            // 文本框（重命名输入框 / 地址栏 / 搜索框）里按下拖动 = 选文字，绝不拖文件
+            if isTextInputPoint(p, in: win) {
+                if ProcessInfo.processInfo.environment["FX_DEBUG_DRAG"] != nil {
+                    NSLog("[FXDRAG] down p=%@ in text input → 不登记拖拽", NSStringFromPoint(p))
+                }
+                return
+            }
             active = region(at: p, in: win).map { ($0, p) }
             if ProcessInfo.processInfo.environment["FX_DEBUG_DRAG"] != nil {
                 NSLog("[FXDRAG] down p=%@ regions=%d hit=%d", NSStringFromPoint(p), regions.count, active == nil ? 0 : 1)

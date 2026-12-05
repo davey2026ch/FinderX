@@ -51,6 +51,10 @@ enum FileLoader {
         }
         var items = entries.map { makeItem(for: $0, resourceValues: nil) }
         fillAttributes(&items)
+        // 「应用程序」要按访达的规则并入 /System/Applications（见 ApplicationsView）
+        if ApplicationsView.applies(to: dir) {
+            items = ApplicationsView.merge(local: items, system: quickList(ApplicationsView.system))
+        }
         return items
     }
 
@@ -58,7 +62,7 @@ enum FileLoader {
     static func quickListHeader(_ dir: URL) -> [FileItem] {
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: []) else { return [] }
-        return entries.map { url in
+        var items = entries.map { url in
             var it = FileItem(url: url, name: url.lastPathComponent, isDirectory: false)
             // 用字典属性快速判断是否为目录（一次系统调用，比读完整属性快得多）
             var isD: ObjCBool = false
@@ -71,6 +75,11 @@ enum FileLoader {
             it.name = url.lastPathComponent
             return it
         }
+        // 首帧也要合并系统应用，否则会先闪出一份"少了 47 个 App"的列表
+        if ApplicationsView.applies(to: dir) {
+            items = ApplicationsView.merge(local: items, system: quickListHeader(ApplicationsView.system))
+        }
+        return items
     }
 
     static func makeItem(for url: URL, resourceValues: URLResourceValues?) -> FileItem {
@@ -91,6 +100,19 @@ enum FileLoader {
         it.isAlias = v.isAliasFile ?? false
         it.isApplication = v.isApplication ?? false
         it.isHidden = v.isHidden ?? false
+        // 🔴 替身（符号链接）的属性是按"链接本身"取的：指向 App 的替身
+        // （/Applications/Safari.app → /System/Cryptexes/…/Safari.app 就是这种）
+        // 会被读成 isDirectory=false / isApplication=false，
+        // 于是 Safari 被当普通文件、画成一张空白文档图标（用户反馈的"有的 App 渲染失败"）。
+        // 这里解析到真实目标再取一次属性。
+        if it.isSymlink {
+            let target = URL(fileURLWithPath: it.url.path).resolvingSymlinksInPath()
+            if let tv = try? target.resourceValues(forKeys: Set(resourceKeys)) {
+                it.isDirectory = tv.isDirectory ?? it.isDirectory
+                it.isPackage = tv.isPackage ?? it.isPackage
+                it.isApplication = tv.isApplication ?? it.isApplication
+            }
+        }
         it.modified = v.contentModificationDate ?? .distantPast
         it.kind = v.localizedTypeDescription ?? ""
         // 普通文件用文件大小；包（.app 等）totalFileSize 就代表包内总大小

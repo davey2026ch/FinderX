@@ -39,11 +39,11 @@ enum PreviewKind {
     case text
     case unsupported
 
-    private static let imageExtensions: Set<String> = [
+    static let imageExtensions: Set<String> = [
         "png", "jpg", "jpeg", "gif", "heic", "heif", "webp", "tiff", "tif",
         "bmp", "ico", "icns", "raw", "cr2", "nef", "psd",
     ]
-    private static let movieExtensions: Set<String> = [
+    static let movieExtensions: Set<String> = [
         "mp4", "mov", "m4v", "avi", "mkv", "webm", "flv", "wmv", "mpg", "mpeg",
     ]
     private static let audioExtensions: Set<String> = [

@@ -103,6 +103,8 @@ final class FolderTab: ObservableObject, Identifiable {
     weak var owner: TabState?
 
     private var watcher: DirectoryWatcher?
+    /// 「应用程序」位置要同时盯 /System/Applications（合并进来的那部分）
+    private var extraWatcher: DirectoryWatcher?
     private var generation = 0
     private var didInitialLoad = false
 
@@ -281,6 +283,8 @@ final class FolderTab: ObservableObject, Identifiable {
 
     private func startWatching() {
         watcher?.stop()
+        extraWatcher?.stop()
+        extraWatcher = nil
         let target = listingURL
         let w = DirectoryWatcher(url: target)
         w.onChange = { [weak self] in
@@ -292,6 +296,14 @@ final class FolderTab: ObservableObject, Identifiable {
         }
         w.start()
         watcher = w
+        // 「应用程序」显示的是 /Applications + /System/Applications 的合并结果，
+        // 系统目录里装了 / 删了 App 也要刷新，否则列表一直停在旧内容上。
+        if ApplicationsView.applies(to: target) {
+            let w2 = DirectoryWatcher(url: ApplicationsView.system)
+            w2.onChange = { [weak self] in self?.softReload() }
+            w2.start()
+            extraWatcher = w2
+        }
         if ProcessInfo.processInfo.environment["FX_DEBUG_WATCH"] != nil {
             NSLog("[FXWATCH] start watching %@", target.path)
         }
