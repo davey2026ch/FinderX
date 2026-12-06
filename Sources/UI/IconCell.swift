@@ -327,6 +327,8 @@ struct IconCell: View {
                 .onAppear {
                     didCommit = false
                     renameDraft = item.name
+                    // 同步挂上「默认只选中文件名」的预选（焦点何时落到输入框上都不影响它）
+                    RenameSelection.arm(name: item.name, isFolder: item.isFolderLike)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { fieldFocused = true }
                 }
                 .frame(maxWidth: 130)

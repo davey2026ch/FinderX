@@ -66,6 +66,8 @@ final class SelfTests {
         testPreviewSubtitle()
         testSearchState()
         testRenameInteraction()
+        testRenameBaseNameRange()
+        testRenameSelectsBaseNameInRealField()
         testCutCopyPaste()
         testWindowsStyleCut()
         testClipboardOverwrite()
