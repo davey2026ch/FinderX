@@ -43,6 +43,8 @@ extension AppDelegate {
         fileMenu.addItem(withTitle: "打开", action: #selector(openSelection), keyEquivalent: "o").target = self
         fileMenu.addItem(withTitle: "用默认应用打开", action: #selector(openSelectionDefault), keyEquivalent: "").target = self
         fileMenu.addItem(.separator())
+        fileMenu.addItem(withTitle: "清除最近使用记录…", action: #selector(clearRecentUsage), keyEquivalent: "").target = self
+        fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "收藏当前文件夹", action: #selector(toggleFavoriteCurrent), keyEquivalent: "d").target = self
         fileMenu.addItem(withTitle: "重命名当前收藏…", action: #selector(renameCurrentFavorite), keyEquivalent: "D").target = self
         fileMenu.addItem(.separator())

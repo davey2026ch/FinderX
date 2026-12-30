@@ -121,7 +121,7 @@ struct ContentPanel: View {
                 // 右键菜单不再重复一份 —— 用户反馈容易点错、也占地方。
                 Button("刷新 (F5)") { tab.refresh() }
                 Divider()
-                Button("在访达中打开") { NSWorkspace.shared.open(tab.listingURL) }
+                Button("在访达中打开") { RecentsPrivacy.open(tab.listingURL) }
                 // 等于在这个目录里 `cd` —— 终端直接用当前路径作为工作目录打开
                 Button("在终端中打开") { FileActions.openInTerminal(tab.listingURL) }
                 Button("复制当前路径") { FileActions.copyPath([tab.listingURL]) }
@@ -384,6 +384,9 @@ enum RowActions {
         }
         Divider()
         Button("在访达中显示") { FileActions.revealInFinder(urls) }
+        if items.contains(where: { !$0.isDirectory }) {
+            Button("清除最近使用痕迹") { AppDelegate.shared?.clearRecentUsageForSelection() }
+        }
         if let single = single, single.isFolderLike {
             Button("在终端中打开") { FileActions.openInTerminal(single.url) }
         }

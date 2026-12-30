@@ -15,14 +15,8 @@ enum FileActions {
             NSWorkspace.shared.activateFileViewerSelecting([url])
             return
         }
-        let fm = FileManager.default
-        var isDir: ObjCBool = false
-        if fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
-            NSWorkspace.shared.open(url)
-            return
-        }
-        let cfg = NSWorkspace.OpenConfiguration()
-        NSWorkspace.shared.open(url, configuration: cfg, completionHandler: nil)
+        // 走统一入口：打开后自动抹掉系统「最近使用」留痕（见 RecentsPrivacy）
+        RecentsPrivacy.open(url)
     }
 
     /// 弹出「打开方式」菜单（列出能打开该文件的应用）
@@ -349,8 +343,9 @@ enum FileActions {
             return
         }
         if let term = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
-            NSWorkspace.shared.openApplication(at: term,
-                                               configuration: NSWorkspace.OpenConfiguration())
+            let cfg = NSWorkspace.OpenConfiguration()
+            cfg.addsToRecentItems = !RecentsPrivacy.suppressOnOpen
+            NSWorkspace.shared.openApplication(at: term, configuration: cfg)
         }
     }
 
@@ -372,7 +367,6 @@ final class OpenWithHelper: NSObject {
 
     @objc func openApp(_ sender: NSMenuItem) {
         guard let app = sender.representedObject as? URL, let file = currentFile else { return }
-        let cfg = NSWorkspace.OpenConfiguration()
-        NSWorkspace.shared.open([file], withApplicationAt: app, configuration: cfg, completionHandler: nil)
+        RecentsPrivacy.open(file, withApplicationAt: app)
     }
 }

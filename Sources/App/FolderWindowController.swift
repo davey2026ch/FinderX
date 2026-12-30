@@ -267,7 +267,7 @@ final class FolderWindowController: NSWindowController, NSWindowDelegate {
         if sel.count == 1 {
             tab.open(sel[0], useDefaultApp: useDefaultApp)
         } else if sel.count > 1 {
-            sel.forEach { NSWorkspace.shared.open($0.url) }
+            sel.forEach { RecentsPrivacy.open($0.url) }
         }
     }
 

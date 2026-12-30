@@ -168,6 +168,7 @@ private struct StatusContent: View {
 struct SettingsView: View {
     @EnvironmentObject var app: AppState
     @State private var pathDraft: String = ""
+    @State private var suppressRecents: Bool = Prefs.shared.bool(RecentsPrivacy.suppressKey, true)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -213,7 +214,31 @@ struct SettingsView: View {
                         .font(.system(size: 11))
                         .foregroundColor(Color(Theme.textTertiary))
                     Button("在访达中查看") {
-                        NSWorkspace.shared.open(FavoritesStore.shared.favoritesDir)
+                        RecentsPrivacy.open(FavoritesStore.shared.favoritesDir)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(6)
+            }
+
+            GroupBox {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("隐私 · 最近使用记录")
+                        .font(.system(size: 12, weight: .semibold))
+                    Toggle("打开文件时不写入系统「最近使用」", isOn: $suppressRecents)
+                        .onChange(of: suppressRecents) { _, v in
+                            Prefs.shared.set(v, forKey: RecentsPrivacy.suppressKey)
+                        }
+                    Text("开启后，从 FinderX 用外部应用打开文件时会自动抹掉该文件的“最后打开时间”，访达「最近使用」里不会出现（空格快速预览与内置预览本来就不留痕）。")
+                        .font(.system(size: 11))
+                        .foregroundColor(Color(Theme.textTertiary))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("清除全部最近使用记录…") {
+                        app.showSettings = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            AppDelegate.shared?.presentClearRecents()
+                        }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -230,7 +255,7 @@ struct SettingsView: View {
             }
         }
         .padding(22)
-        .frame(width: 520, height: 400)
+        .frame(width: 520, height: 500)
     }
 
     private func choose() {

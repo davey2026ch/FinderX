@@ -134,6 +134,7 @@ final class SelfTests {
         testNewTextFileFromBlankMenu()
         testExternalVolumesInSidebar()
         testNetworkLocation()
+        testRecentsPrivacy()
 
         print("\n----------------------------------------")
         print("通过 \(passes) 项，失败 \(failures.count) 项")

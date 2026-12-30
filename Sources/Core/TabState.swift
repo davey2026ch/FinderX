@@ -134,7 +134,7 @@ final class TabState: ObservableObject {
     func addTab(at url: URL) -> FolderTab {
         // 未挂载的服务器地址（smb:// 等）不是目录：直接交给系统连接，不开标签页
         if !url.isFileURL {
-            NSWorkspace.shared.open(url)
+            RecentsPrivacy.open(url)
             if let cur = selectedTab { return cur }
         }
         let tab = FolderTab(directory: url, viewMode: selectedTab?.viewMode ?? .icons)

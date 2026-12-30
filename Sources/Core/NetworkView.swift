@@ -84,7 +84,7 @@ enum NetworkView {
 
     /// 连接服务器（交给系统挂载；成功后挂载的网络卷会出现在「网络」里）
     static func connect(to url: URL) {
-        NSWorkspace.shared.open(url)
+        RecentsPrivacy.open(url)
     }
 
     /// 弹出输入框，让用户输入服务器地址并连接

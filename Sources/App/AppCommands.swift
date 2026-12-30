@@ -26,6 +26,54 @@ extension AppDelegate {
 
     @objc func openSettings() { AppState.shared.showSettings = true }
 
+    // MARK: 最近使用记录
+
+    /// 清除系统里的「最近使用」痕迹（只清记录，不删除任何文件）
+    @objc func clearRecentUsage(_ sender: Any?) { presentClearRecents() }
+
+    func presentClearRecents() {
+        let alert = NSAlert()
+        alert.messageText = "清除最近使用记录"
+        alert.informativeText = """
+        · 清除访达「最近使用」里所有文件的“上次打开时间”；
+        · 清除苹果菜单 / 程序坞 / 打开与保存对话框里的「最近使用的项目」列表。
+
+        只清除“使用记录”，不会删除、移动或修改任何文件；文件内容与修改日期不变。
+        """
+        alert.addButton(withTitle: "清除")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        let r = RecentsPrivacy.clearAll()
+        let done = NSAlert()
+        done.messageText = "已清除最近使用记录"
+        var lines = ["已清除 \(r.filesCleared) 个文件的最近使用记录，清理系统列表文件 \(r.listFilesRemoved) 个。"]
+        if r.filesFailed > 0 {
+            lines.append("另有 \(r.filesFailed) 个文件因权限或索引限制未能清除。")
+        }
+        lines.append("如果访达正开着「最近使用」窗口，切到别的文件夹再回来即可看到刷新。")
+        done.informativeText = lines.joined(separator: "\n\n")
+        done.addButton(withTitle: "好")
+        done.runModal()
+    }
+
+    /// 右键菜单：只清所选文件的最近使用痕迹
+    func clearRecentUsageForSelection() {
+        guard let tab = activeWC()?.state.selectedTab else { return }
+        let urls = Array(tab.selectedURLs)
+        guard !urls.isEmpty else { return }
+        let r = RecentsPrivacy.clearLastUsed(for: urls)
+        let alert = NSAlert()
+        alert.messageText = "已清除最近使用痕迹"
+        var text = "已清除 \(r.cleared) 项文件的最近使用记录，文件本身未改动。"
+        if r.failed > 0 {
+            text = "已清除 \(r.cleared) 项；另有 \(r.failed) 项未能清除（不是普通文件，或索引受限）。"
+        }
+        alert.informativeText = text
+        alert.addButton(withTitle: "好")
+        alert.runModal()
+    }
+
     // MARK: 新建 / 打开 / 关闭
 
     @objc func newTab() {

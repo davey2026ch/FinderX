@@ -534,7 +534,7 @@ final class FolderTab: ObservableObject, Identifiable {
     func open(_ item: FileItem, useDefaultApp: Bool = false) {
         switch Self.openAction(for: item, useDefaultApp: useDefaultApp) {
         case .launch:
-            NSWorkspace.shared.open(item.url)
+            RecentsPrivacy.open(item.url)
         case .browsePackage:
             openPackage(item.url)
         case .navigate:
