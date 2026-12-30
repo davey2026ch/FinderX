@@ -30,8 +30,6 @@ struct SinglePreview: View {
             reload()
             zoom = 1
         }
-        // 同一位置换成别的文件时，id 也会变；两者一起监听最稳妥
-        .id(item.url)
     }
 
     /// 图片 / PDF / Office 缩略图可缩放
@@ -194,6 +192,8 @@ struct SinglePreview: View {
         case .audio(let url):
             AudioPreview(url: url, item: item)
                 .padding(.horizontal, 14)
+                // 每个音频文件一份独立播放器状态，绝不沿用上一个文件的
+                .id(url)
 
         case .folder(let kids):
             FolderContentsPreview(items: kids)
@@ -269,32 +269,37 @@ struct FolderContentsPreview: View {
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundColor(Color(Theme.textTertiary))
                 .padding(.horizontal, 14)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 62), spacing: 6)], spacing: 8) {
-                ForEach(items) { kid in
-                    VStack(spacing: 3) {
-                        if kid.isApplication {
-                            Image(nsImage: NSWorkspace.shared.icon(forFile: kid.url.path))
-                                .resizable().aspectRatio(contentMode: .fit).frame(width: 30, height: 30)
-                        } else if kid.isFolderLike {
-                            Image(systemName: "folder.fill")
-                                .font(.system(size: 22))
-                                .foregroundColor(Color(red: 0.42, green: 0.71, blue: 0.98))
-                        } else {
-                            Image(systemName: IconResolver.symbol(for: kid.url, isDirectory: false))
-                                .font(.system(size: 20))
-                                .foregroundColor(Color(IconResolver.accentColor(for: kid.url)))
+            // 文件夹里条目多时网格会超过预览栏高度，必须能滚动查看，否则后面的看不到
+            ScrollView(.vertical, showsIndicators: true) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 62), spacing: 6)], spacing: 8) {
+                    ForEach(items) { kid in
+                        VStack(spacing: 3) {
+                            if kid.isApplication {
+                                Image(nsImage: NSWorkspace.shared.icon(forFile: kid.url.path))
+                                    .resizable().aspectRatio(contentMode: .fit).frame(width: 30, height: 30)
+                            } else if kid.isFolderLike {
+                                Image(systemName: "folder.fill")
+                                    .font(.system(size: 22))
+                                    .foregroundColor(Color(red: 0.42, green: 0.71, blue: 0.98))
+                            } else {
+                                Image(systemName: IconResolver.symbol(for: kid.url, isDirectory: false))
+                                    .font(.system(size: 20))
+                                    .foregroundColor(Color(IconResolver.accentColor(for: kid.url)))
+                            }
+                            Text(kid.name)
+                                .font(.system(size: 9))
+                                .foregroundColor(Color(Theme.textSecondary))
+                                .lineLimit(2)
+                                .multilineTextAlignment(.center)
+                                .truncationMode(.middle)
                         }
-                        Text(kid.name)
-                            .font(.system(size: 9))
-                            .foregroundColor(Color(Theme.textSecondary))
-                            .lineLimit(2)
-                            .multilineTextAlignment(.center)
-                            .truncationMode(.middle)
+                        .frame(height: 62)
                     }
-                    .frame(height: 62)
                 }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
             }
-            .padding(.horizontal, 12)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }

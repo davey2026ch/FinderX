@@ -623,6 +623,72 @@ extension SelfTests {
         }
     }
 
+    /// testNativeDragExternalFiles
+    func testNativeDragExternalFiles() {
+        print("\n=== 12z2. 原生拖拽：外部应用一次拿到全部选中文件 ===")
+        // 用户反馈：全选 3 张图拖到 WPS Word / 聊天对话框 / 网页画布，最终只过去 1 张。
+        // 根因：发起端只建了一个 NSPasteboardItem、public.file-url 只写了第一张；
+        // 外部应用按条目收集 public.file-url，自然只看到 1 个。
+        // 现在改成"一个文件一个条目、每个条目各写自己的 file-url"。
+        let base = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("fx-extdrag-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let files = (1...3).map { base.appendingPathComponent("图片\($0).png") }
+        for f in files { try? Data([0x89, 0x50, 0x4E, 0x47]).write(to: f) }
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        func norm(_ u: URL) -> String { u.standardizedFileURL.resolvingSymlinksInPath().path }
+        let expected = files.map(norm)
+
+        // ① 发起端数据结构
+        let localItems = NativeDragSession.pasteboardItems(for: files)
+        check("3 个文件生成 3 个剪贴板条目", localItems.count == 3, "got \(localItems.count)")
+        let perItemURLs = localItems.compactMap { $0.string(forType: .fileURL) }
+        check("每个条目各带自己的 public.file-url",
+              perItemURLs.count == 3
+                && Set(perItemURLs) == Set(files.map { $0.absoluteString }),
+              "\(perItemURLs.count) 个")
+
+        // ② 外部应用标准读法（WPS / 聊天框 / 网页画布读拖入文件就是这条）
+        let pb = NSPasteboard(name: NSPasteboard.Name("fx-extdrag-\(UUID().uuidString)"))
+        pb.clearContents()
+        pb.writeObjects(localItems)
+        let modern = pb.readObjects(forClasses: [NSURL.self],
+                                    options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        check("外部标准读法拿到全部 3 个文件",
+              modern.map(norm) == expected,
+              "\(modern.map { $0.lastPathComponent })")
+
+        // ③ 只认旧式 NSFilenamesPboardType 列表的接收方
+        let legacy = pb.propertyList(forType: DragPasteboard.paths) as? [String] ?? []
+        check("旧式多文件列表也是全部 3 个",
+              legacy.map { norm(URL(fileURLWithPath: $0)) } == expected,
+              "got \(legacy.count)")
+
+        // ④ 本应用自己的读取路径（内部拖拽 = 移动）保持不变
+        let dragPB = NSPasteboard(name: .drag)
+        dragPB.clearContents()
+        dragPB.writeObjects(NativeDragSession.pasteboardItems(for: files))
+        let drag = DragPasteboard.currentDrag()
+        check("内部拖拽仍一次读出全部 3 个",
+              drag.urls.map(norm) == expected, "got \(drag.urls.count)")
+        check("内部拖拽仍判为移动意图", drag.isInternal)
+
+        // ⑤ 外部多文件拖入（只有每项 file-url，没有本应用标记）→ 也能读出全部，且判为复制
+        dragPB.clearContents()
+        let externalItems = files.map { u -> NSPasteboardItem in
+            let i = NSPasteboardItem()
+            i.setString(u.absoluteString, forType: .fileURL)
+            return i
+        }
+        dragPB.writeObjects(externalItems)
+        let ext = DragPasteboard.currentDrag()
+        check("外部多文件拖入读出全部 3 个",
+              ext.urls.map(norm) == expected, "got \(ext.urls.count)")
+        check("外部拖入判为复制（不是移动）", !ext.isInternal)
+        dragPB.clearContents()
+    }
+
     /// testFavoritesBarZone
     func testFavoritesBarZone() {
         print("\n=== 18. 拖到收藏栏那一行 = 收藏（不是搬文件）===")

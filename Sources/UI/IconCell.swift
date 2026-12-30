@@ -23,6 +23,12 @@ struct IconCell: View {
     let isHovered: Bool
     let iconSize: CGFloat
     let isRenaming: Bool
+    /// 剪贴板状态版本号：变化时让本格重绘（半透明"待移动"状态跟着变）。
+    /// ⚠️ 以前是在 IconsView 里给格子套 `.id("路径#版本")` —— 每次复制/剪切所有格子的
+    /// 身份 id 全变，LazyVStack 把它们全部拆掉重建，滚动位置和懒加载状态容易乱，
+    /// 表现就是"用着用着这一页的文件突然看不见了，切下标签页才回来"。
+    /// 改成把版本号当普通参数传进来，身份不变、内容照常刷新。
+    var clipboardRevision: Int = 0
     @Binding var renameDraft: String
     let onRenameCommit: () -> Void
     @FocusState private var fieldFocused: Bool
@@ -80,7 +86,9 @@ struct IconCell: View {
                 // 想框选，拖拽会话会立刻接管，整块内容区还会亮起"投放高亮"边框 ——
                 // 看起来就像"从别的窗口拖文件进来"（用户反馈）。
                 .overlay(
-                    DragSourceOverlay(urls: { dragURLs() })
+                    DragSourceOverlay(urls: { dragURLs() },
+                                      clickURL: { item.url },
+                                      clickTab: { tab })
                         .frame(width: iconSize * 0.86, height: iconSize * 0.78)
                         // 上报"真的可拖"的区域：框选用同一份几何，避免和拖拽抢区域
                         .background(GeometryReader { g in
@@ -88,9 +96,7 @@ struct IconCell: View {
                                                    value: [g.frame(in: .global)])
                         })
                 )
-                .onTapGesture(count: 2) { RowActions.open(item, tab: tab) }
-                .onTapGesture(count: 1) { handleClick() }
-            // 文件名：同样可拖
+            // 文件名：同样可拖、可点
             nameArea
                 .contentShape(Rectangle())
                 // 文件名同理：只让文字那一块可拖，别把整行宽度都算进去
@@ -99,14 +105,14 @@ struct IconCell: View {
                     // ⚠️ 不要再额外加 padding：名字短的时候（比如 a.txt），
                     // 加了内边距会把命中框压得比文字还窄，名字两侧反而成了"能起框"的地方，
                     // 手感很随机；不加的话命中框正好贴住文字，两侧留白稳定归框选。
-                    DragSourceOverlay(urls: { dragURLs() })
+                    DragSourceOverlay(urls: { dragURLs() },
+                                      clickURL: { item.url },
+                                      clickTab: { tab })
                         .background(GeometryReader { g in
                             Color.clear.preference(key: ItemHitRectsKey.self,
                                                    value: [g.frame(in: .global)])
                         })
                 )
-                .onTapGesture(count: 2) { RowActions.open(item, tab: tab) }
-                .onTapGesture(count: 1) { handleClick() }
         }
         .frame(maxWidth: .infinity)
         .frame(maxHeight: .infinity, alignment: .top)
@@ -167,28 +173,6 @@ struct IconCell: View {
     /// （"只搬 1 个"的旧事故）。这一项本来就在选中集合里时，对齐是空操作，整组不受影响。
     private func dragURLs() -> [URL] {
         tab.dragTargets(for: item)
-    }
-
-    private func handleClick() {
-        // 点文件 = 想对文件操作：把焦点从搜索框等文本控件挪走，否则之后的 ⌘X/⌘V 会被当成文本操作
-        AppDelegate.pullFocusToFiles(isEditingPath: tab.isEditingPath, renaming: tab.renamingURL != nil)
-        let flags = NSEvent.modifierFlags
-        if flags.contains(.command) {
-            tab.clickSelect(item.url, command: true)
-            return
-        }
-        if flags.contains(.shift) {
-            // Shift：从上次点中的那一项开始，连续选中到这一项
-            tab.shiftSelect(to: item.url)
-            return
-        }
-        // 访达交互：已经选中这一项时再单击 → 直接进入重命名
-        if tab.selectedURLs == [item.url] {
-            tab.renameDraft = item.name
-            tab.renamingURL = item.url
-            return
-        }
-        tab.clickSelect(item.url, command: false)
     }
 
     @ViewBuilder
@@ -300,7 +284,11 @@ struct IconCell: View {
             .offset(x: iconSize * 0.30, y: -iconSize * 0.28)
     }
 
-    private var cutOpacity: Double { isPendingCut ? 0.42 : 1.0 }
+    private var cutOpacity: Double {
+        // 读一下版本号：让 SwiftUI 知道剪贴板变化时这一格需要重绘
+        _ = clipboardRevision
+        return isPendingCut ? 0.42 : 1.0
+    }
 
     @ViewBuilder
     private var nameArea: some View {
@@ -348,6 +336,22 @@ struct IconCell: View {
 
     // 供 contextMenu 内部使用（真正的弹窗通过父级 Binding 注入）
     private var statePlaceholder: TabState { tab.owner ?? TabState(tabs: [], selectedIndex: 0) }
+}
+
+// 只有真正影响这一格外观的输入变化时才重绘。
+// 选中 / 取消选中一个文件时，列表里其它几十个格子的输入完全没变，
+// 如果不做这个判断，SwiftUI 会把整屏格子连同里面的原生叠加视图全部重算一遍，
+// 实测一次点击要卡 150~280ms（用户反馈"点一个文件要等一会儿右侧才有预览"就是这么来的）。
+extension IconCell: Equatable {
+    static func == (lhs: IconCell, rhs: IconCell) -> Bool {
+        lhs.item == rhs.item
+            && lhs.isSelected == rhs.isSelected
+            && lhs.isHovered == rhs.isHovered
+            && lhs.iconSize == rhs.iconSize
+            && lhs.isRenaming == rhs.isRenaming
+            && lhs.clipboardRevision == rhs.clipboardRevision
+            && lhs.tab === rhs.tab
+    }
 }
 
 // MARK: - 文件夹图形

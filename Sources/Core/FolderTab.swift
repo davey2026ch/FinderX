@@ -40,7 +40,11 @@ final class FolderTab: ObservableObject, Identifiable {
     @Published private(set) var listingURL: URL {
         didSet { pathRevision &+= 1 }
     }
-    @Published private(set) var items: [FileItem] = []
+    @Published private(set) var items: [FileItem] = [] {
+        didSet { itemsRevision &+= 1 }
+    }
+    /// 列表内容版本号：任何对 items 的赋值都会自增，用于复用「过滤 + 排序」结果
+    private var itemsRevision = 0
     @Published var selectedURLs: Set<URL> = []
     /// Shift 连选的锚点：第一次点下的那一项。Shift+点另一项时选中两者之间的连续区间。
     @Published var selectionAnchor: URL? = nil
@@ -88,7 +92,10 @@ final class FolderTab: ObservableObject, Identifiable {
     /// 按标签筛选（nil 表示不筛选）
     @Published var tagFilter: Int? = nil
     /// 递归搜索结果（输入搜索词时填充）
-    @Published private(set) var deepResults: [FileItem] = []
+    @Published private(set) var deepResults: [FileItem] = [] {
+        didSet { deepResultsRevision &+= 1 }
+    }
+    private var deepResultsRevision = 0
     @Published private(set) var isSearchingDeep = false
     private var searchWork: DispatchWorkItem?
     private var search: DeepSearch?
@@ -136,8 +143,49 @@ final class FolderTab: ObservableObject, Identifiable {
 
     var isSearching: Bool { !searchText.trimmingCharacters(in: .whitespaces).isEmpty }
 
-    /// 过滤 + 排序后的显示条目
+    /// 过滤 + 排序后的显示条目（**带缓存**）。
+    ///
+    /// 🔴 以前这里是个纯计算属性：每次访问都把整个目录过滤一遍、再用
+    /// `localizedStandardCompare` 重新排序。SwiftUI 一次界面刷新会从
+    /// IconsView / 状态栏 / ContentPanel 等处调用它几十次 —— 实测 440 项的目录里，
+    /// 仅"点选一个文件"就要在主线程上重复排序到卡 150~280ms，
+    /// 首次进入目录更是要 1 秒多才画完（用户反馈"进目录卡、点文件预览出来慢"）。
+    /// 现在只要影响结果的输入没变，就直接返回缓存结果。
+    private struct DisplaySignature: Equatable {
+        var itemsRevision: Int
+        var showHidden: Bool
+        var kindFilter: FolderKindFilter
+        var tagFilter: Int?
+        var searchText: String
+        var sortKey: SortKey
+        var ascending: Bool
+        var deepResultsRevision: Int
+        var isSearchingDeep: Bool
+    }
+    private var displayedCache: [FileItem] = []
+    private var displayedSignature: DisplaySignature?
+    /// 真正执行「过滤 + 排序」的次数（自检用，确认重复访问命中缓存）
+    private(set) var displayedComputeCount = 0
+
     var displayed: [FileItem] {
+        let sig = DisplaySignature(itemsRevision: itemsRevision,
+                                   showHidden: showHidden,
+                                   kindFilter: kindFilter,
+                                   tagFilter: tagFilter,
+                                   searchText: searchText,
+                                   sortKey: sortKey,
+                                   ascending: ascending,
+                                   deepResultsRevision: deepResultsRevision,
+                                   isSearchingDeep: isSearchingDeep)
+        if sig == displayedSignature { return displayedCache }
+        displayedComputeCount += 1
+        let result = computeDisplayed()
+        displayedCache = result
+        displayedSignature = sig
+        return result
+    }
+
+    private func computeDisplayed() -> [FileItem] {
         var list = items
         if !showHidden {
             list = list.filter { !$0.isHidden && !($0.name.hasPrefix(".") && $0.name.count > 1) }
@@ -460,6 +508,8 @@ final class FolderTab: ObservableObject, Identifiable {
         case .navigate:
             navigate(to: item.url)
         case .openFile:
+            // 压缩包：加密的 7z / zip 先问密码再用内置 7zz 解压；普通 zip 交回系统默认应用
+            if ArchiveOpenHandler.open(item.url, tab: self) { return }
             FileActions.open(item.url, reveal: false)
         }
     }

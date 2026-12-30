@@ -92,12 +92,15 @@ final class SelfTests {
         testClearSelection()
         testDragReadNoDeadlock()
         testNativeDragPayload()
+        testNativeDragExternalFiles()
         testMarqueeCleanup()
         testDockMenu()
         testDefaultWindowWidth()
         testCopyPathQuoting()
         testZoomableScrolling()
         testSinglePreviewRenders()
+        testFolderPreviewSortOrder()
+        testAudioPreviewSwitchingFile()
         testCompress()
         testScratchDiscipline()
         testOpenAction()
@@ -122,6 +125,14 @@ final class SelfTests {
         testImageThumbnail()
         testVideoThumbnail()
         testIconCellDrawsThumbnail()
+        testModifierClickSelection()
+        testTabContentStaysVisible()
+        testPasteAcrossTabs()
+        testIconZoomByScroll()
+        testEncryptedArchive()
+        testDisplayedCacheInvalidation()
+        testNewTextFileFromBlankMenu()
+        testExternalVolumesInSidebar()
 
         print("\n----------------------------------------")
         print("通过 \(passes) 项，失败 \(failures.count) 项")
@@ -187,11 +198,13 @@ final class SelfTests {
 
     /// 构造一条鼠标事件（窗口坐标，左下原点）
     func mouseEvent(_ type: NSEvent.EventType, at windowPoint: NSPoint,
-                    in win: NSWindow) -> NSEvent? {
-        NSEvent.mouseEvent(with: type, location: windowPoint, modifierFlags: [],
+                    in win: NSWindow,
+                    flags: NSEvent.ModifierFlags = [],
+                    clickCount: Int = 1) -> NSEvent? {
+        NSEvent.mouseEvent(with: type, location: windowPoint, modifierFlags: flags,
                            timestamp: ProcessInfo.processInfo.systemUptime,
                            windowNumber: win.windowNumber, context: nil,
-                           eventNumber: 0, clickCount: 1,
+                           eventNumber: 0, clickCount: clickCount,
                            pressure: type == .leftMouseUp ? 0 : 1)
     }
 

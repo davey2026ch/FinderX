@@ -58,7 +58,7 @@ extension SelfTests {
         searchTab.showHidden = false
         check("关闭后隐藏文件消失", !searchTab.displayed.contains { $0.name == ".secret" },
               "\(searchTab.displayed.map { $0.name })")
-        check("隐藏文件开关已持久化", UserDefaults.standard.object(forKey: "showHiddenFiles") != nil)
+        check("隐藏文件开关已持久化", Prefs.shared.hasKey("showHiddenFiles"))
 
         print("\n=== 11. 地址栏提交 ===")
         searchTab.pathDraft = tmp.path

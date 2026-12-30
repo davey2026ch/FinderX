@@ -259,6 +259,163 @@ extension SelfTests {
         win2.orderOut(nil)
     }
 
+    /// testAudioPreviewSwitchingFile
+    func testAudioPreviewSwitchingFile() {
+        print("\n=== 24. 音频预览：换选中的文件后播放器必须跟着换 ===")
+        let dir = tmp.appendingPathComponent("audio-preview-test")
+        try? FileManager.default.removeItem(at: dir)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let urlA = dir.appendingPathComponent("a.wav")
+        let urlB = dir.appendingPathComponent("b.wav")
+        writeWAV(to: urlA, frequency: 440)
+        writeWAV(to: urlB, frequency: 660)
+
+        // 1) 播放器对象本身：切 url 必须重建 player，并指向新文件
+        let model = AudioPreviewPlayer()
+        model.load(url: urlA)
+        check("装载 A 成功", model.player != nil && model.player?.url == urlA,
+              "url=\(model.player?.url?.lastPathComponent ?? "nil")")
+        let playerA = model.player
+        model.load(url: urlA)
+        check("同一文件重复 load 不重建播放器", model.player === playerA)
+        model.load(url: urlB)
+        check("换 B 后 loadedURL 指向 B", model.loadedURL == urlB)
+        check("换 B 后 player 指向 B", model.player?.url == urlB,
+              "url=\(model.player?.url?.lastPathComponent ?? "nil")")
+        check("换 B 后没有沿用旧的 player", model.player !== playerA)
+        check("换 B 后进度归零", model.progress == 0)
+        check("换 B 后不处于播放中", !model.isPlaying)
+
+        // 2) 视图被复用（同一身份、只改 url）时：onChange 必须让播放器切到新文件
+        let itemA = FileItem(url: urlA, name: urlA.lastPathComponent, isDirectory: false)
+        let itemB = FileItem(url: urlB, name: urlB.lastPathComponent, isDirectory: false)
+        let probe = AudioPreviewPlayer()
+        let host = NSHostingView(rootView: AudioPreview(url: urlA, item: itemA, player: probe))
+        host.frame = NSRect(x: 0, y: 0, width: 340, height: 300)
+        let win = NSWindow(contentRect: host.frame, styleMask: [.borderless],
+                           backing: .buffered, defer: false)
+        win.contentView = host
+        win.setFrameOrigin(NSPoint(x: -4000, y: -4000))
+        win.orderFront(nil)
+        pump(0.8)
+        check("视图首次出现装载它自己的 url", probe.player?.url == urlA,
+              "url=\(probe.player?.url?.lastPathComponent ?? "nil")")
+        host.rootView = AudioPreview(url: urlB, item: itemB, player: probe)
+        pump(0.8)
+        check("视图复用换 url 后播放器切到 B", probe.loadedURL == urlB && probe.player?.url == urlB,
+              "url=\(probe.player?.url?.lastPathComponent ?? "nil")")
+        win.orderOut(nil)
+
+        // 3) 真实预览栏：选中 A → 选中 B → 选回 A，每次装载的都必须和选中一致
+        var loads: [URL] = []
+        AudioPreviewPlayer.onLoadForTest = { loads.append($0) }
+        defer { AudioPreviewPlayer.onLoadForTest = nil }
+        let tab = FolderTab(directory: dir)
+        // 用列表里真实的 url（临时目录可能经过 /private 软链接，字符串形式会和手拼的不同）
+        guard let selA = tab.items.first(where: { $0.name == "a.wav" })?.url,
+              let selB = tab.items.first(where: { $0.name == "b.wav" })?.url else {
+            check("预览栏测试：目录读到 A/B", false, "items=\(tab.items.map { $0.name })")
+            return
+        }
+        tab.selectedURLs = [selA]
+        check("预览栏测试：能定位选中项", tab.primarySelection?.url == selA,
+              "primary=\(tab.primarySelection?.name ?? "nil")")
+        let panelHost = NSHostingView(rootView: PreviewPanel(tab: tab))
+        panelHost.frame = NSRect(x: 0, y: 0, width: 340, height: 520)
+        let panelWin = NSWindow(contentRect: panelHost.frame, styleMask: [.borderless],
+                                backing: .buffered, defer: false)
+        panelWin.contentView = panelHost
+        panelWin.setFrameOrigin(NSPoint(x: -4000, y: -4000))
+        panelWin.orderFront(nil)
+        pump(1.0)
+        check("预览栏选中 A 时装载 A", loads.last == selA,
+              "最后装载=\(loads.last?.lastPathComponent ?? "nil")")
+        tab.selectedURLs = [selB]
+        pump(1.0)
+        check("改选 B 后装载 B（不是 A）", loads.last == selB,
+              "最后装载=\(loads.last?.lastPathComponent ?? "nil")")
+        tab.selectedURLs = [selA]
+        pump(1.0)
+        check("选回 A 后装载 A", loads.last == selA,
+              "最后装载=\(loads.last?.lastPathComponent ?? "nil")")
+        panelWin.orderOut(nil)
+    }
+
+    /// 生成一个最简 PCM WAV（正弦波），供音频预览自检用
+    private func writeWAV(to url: URL, frequency: Double, duration: Double = 0.2) {
+        let sampleRate = 44100
+        let count = Int(Double(sampleRate) * duration)
+        var data = Data()
+        func put32(_ v: UInt32) { var x = v.littleEndian; withUnsafeBytes(of: &x) { data.append(contentsOf: $0) } }
+        func put16(_ v: UInt16) { var x = v.littleEndian; withUnsafeBytes(of: &x) { data.append(contentsOf: $0) } }
+        let dataBytes = UInt32(count * 2)
+        data.append(contentsOf: Array("RIFF".utf8)); put32(36 + dataBytes)
+        data.append(contentsOf: Array("WAVE".utf8))
+        data.append(contentsOf: Array("fmt ".utf8)); put32(16)
+        put16(1); put16(1)
+        put32(UInt32(sampleRate)); put32(UInt32(sampleRate * 2))
+        put16(2); put16(16)
+        data.append(contentsOf: Array("data".utf8)); put32(dataBytes)
+        for i in 0..<count {
+            let v = Int16(sin(2 * Double.pi * frequency * Double(i) / Double(sampleRate)) * 8000)
+            var x = v.littleEndian
+            withUnsafeBytes(of: &x) { data.append(contentsOf: $0) }
+        }
+        try? data.write(to: url)
+    }
+
+    /// testFolderPreviewSortOrder
+    func testFolderPreviewSortOrder() {
+        print("\n=== 45b. 右侧文件夹预览：子文件夹在前，按名称排序 ===")
+        let dir = tmp.appendingPathComponent("folder-preview-order-\(UUID().uuidString)")
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        for n in ["zFolder", "aFolder", "中文件夹"] {
+            try? fm.createDirectory(at: dir.appendingPathComponent(n), withIntermediateDirectories: true)
+        }
+        for n in ["b.txt", "a.txt", "10.txt", "2.txt", "x.png"] {
+            try? "x".write(to: dir.appendingPathComponent(n), atomically: true, encoding: .utf8)
+        }
+        let kids = FileLoader.childPreview(of: dir)
+        let folderNames = kids.filter { $0.isFolderLike }.map { $0.name }
+        let fileNames = kids.filter { !$0.isFolderLike && !$0.isPackage && !$0.isApplication }.map { $0.name }
+        // 名称排序用与主列表一致的系统本地化自然排序（中文/英文/数字的相对顺序由系统决定）
+        let expectedFolders = ["zFolder", "aFolder", "中文件夹"]
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        check("文件夹预览按名称排序：所有子文件夹排在前面", folderNames == expectedFolders,
+              "\(folderNames) 期望 \(expectedFolders)")
+        check("文件夹预览按名称排序：文件按名称自然顺序排在后面",
+              fileNames == ["2.txt", "10.txt", "a.txt", "b.txt", "x.png"], "\(fileNames)")
+        // 整份列表就是「文件夹在前、文件在后」
+        var seenFile = false
+        var orderedOK = true
+        for k in kids {
+            if k.isFolderLike { if seenFile { orderedOK = false } } else { seenFile = true }
+        }
+        check("文件夹预览整体顺序：先子文件夹后文件", orderedOK, kids.map { $0.name }.joined(separator: ","))
+
+        // 先排序再截断：limit=3 应拿到排好序的最前面 3 项，而不是随机取 3 个
+        let top3 = FileLoader.childPreview(of: dir, limit: 3).map { $0.name }
+        check("文件夹预览限制条数：先排序再取前 N 项", top3 == expectedFolders,
+              "\(top3) 期望 \(expectedFolders)")
+
+        // 通过 PreviewLoader 走完整预览链路，顺序同样有序
+        let loader = PreviewLoader()
+        DispatchQueue.main.async {
+            loader.load(url: dir, isDirectory: true, isPackage: false)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in
+            if case .folder(let got) = loader.payload {
+                check("预览加载器返回的文件夹条目同样有序",
+                      got.map { $0.name } == kids.map { $0.name },
+                      "\(got.map { $0.name })")
+            } else {
+                check("预览加载器返回文件夹内容", false, "\(loader.payload)")
+            }
+        }
+        waitMainQueue()
+        try? fm.removeItem(at: dir)
+    }
+
     /// testSinglePreviewRenders
     func testSinglePreviewRenders() {
         print("\n=== 23. 预览视图真的能画出来（离屏渲染） ===")

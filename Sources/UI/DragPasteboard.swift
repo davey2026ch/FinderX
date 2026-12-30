@@ -61,8 +61,18 @@ enum DragPasteboard {
     /// 直接从它读最可靠。
     static func urlsFromDragPasteboard() -> [URL] {
         let pb = NSPasteboard(name: .drag)
-        if let s = pb.string(forType: finderxPaths) { return parse(s) }
-        if let s = pb.string(forType: paths) { return parse(s) }
+        if let s = pb.string(forType: finderxPaths) {
+            let urls = parse(s)
+            if !urls.isEmpty { return urls }
+        }
+        // ⚠️ 系统会自动把 public.file-url 合成为 NSFilenamesPboardType，
+        // 而 `string(forType:)` 读到的是一份属性列表 XML 文本（不是"一行一个路径"），
+        // parse 出来是空的。以前直接 return，导致外部拖入的多文件被读成 0 个；
+        // 空了要继续走下面的 propertyList / file-url。
+        if let s = pb.string(forType: paths) {
+            let urls = parse(s)
+            if !urls.isEmpty { return urls }
+        }
         if let list = pb.propertyList(forType: paths) as? [String] {
             let urls = list.compactMap { existingURL($0) }
             if !urls.isEmpty { return urls }

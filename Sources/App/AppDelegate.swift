@@ -29,6 +29,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = Prefs.shared          // 触发初始化：首次运行时把老的 UserDefaults 导入 config.json
         FavoritesStore.shared.start()
         SidebarPrefsStore.shared.start()
+        // 外接磁盘 / U 盘：启动扫描一次，并监听挂载 / 卸载通知实时更新左侧边栏
+        RemovableVolumesStore.shared.start()
         // 剪切的文件可能在访达等外部程序里被粘贴走，定期清理已失效的灰色状态
         FileActions.startPendingCutWatcher()
         // 每次启动后 5 秒检查一次更新（运行期间不再检查）

@@ -36,7 +36,10 @@ struct PreviewPanel: View {
             .overlay(alignment: .bottom) { Rectangle().fill(Color(Theme.separator)).frame(height: 1) }
 
             if let item = tab.primarySelection, tab.selectedURLs.count == 1 {
+                // 每个文件重建整个预览（含 loader 状态）：否则换文件的第一帧
+                // 仍拿着上一个文件的 payload，音频预览会按旧地址建播放器。
                 SinglePreview(item: item, tab: tab)
+                    .id(item.url)
             } else if tab.selectedURLs.count > 1 {
                 MultiPreview(tab: tab)
             } else {

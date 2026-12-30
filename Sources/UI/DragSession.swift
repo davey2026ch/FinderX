@@ -193,25 +193,40 @@ final class DragTrigger {
 // MARK: - 原生拖拽会话
 
 enum NativeDragSession {
+    /// 生成拖拽剪贴板条目：**一个文件一个条目，每个条目各写一份 public.file-url**。
+    ///
+    /// 🔴 为什么不能只建一个条目：外部应用（WPS Word、聊天框、网页画布等）读拖进来的文件，
+    /// 用的是系统的标准方式 `readObjects(forClasses: [NSURL.self],
+    /// options: [.urlReadingFileURLsOnly: true])`，它按条目逐个收集 `public.file-url`。
+    /// 以前只有一个条目、且 `public.file-url` 只写了第一张（整组路径塞在自定义类型和
+    /// NSFilenamesPboardType 里），所以本应用之间能读全，出了本应用就只剩 1 张
+    /// （用户反馈"全选 3 张图拖到 WPS / 对话框，只过去 1 张"）。
+    ///
+    /// 整组路径与"内部拖拽"标记仍写在第一个条目上：
+    /// 本应用接收端（`DragPasteboard.urls` / `currentDrag`）照旧一次取全并识别为移动。
+    static func pasteboardItems(for urls: [URL]) -> [NSPasteboardItem] {
+        var items: [NSPasteboardItem] = []
+        items.reserveCapacity(urls.count)
+        for (idx, url) in urls.enumerated() {
+            let item = NSPasteboardItem()
+            item.setString(url.absoluteString, forType: .fileURL)
+            if idx == 0 {
+                // 多文件列表（每行一个）：本应用接收端优先读它
+                item.setString(urls.map { $0.path }.joined(separator: "\n"),
+                               forType: DragPasteboard.finderxPaths)
+                // 系统旧式多文件列表（属性列表数组）：给只认 NSFilenamesPboardType 的接收方
+                item.setPropertyList(urls.map { $0.path }, forType: DragPasteboard.paths)
+            }
+            items.append(item)
+        }
+        return items
+    }
+
     /// 发起一次系统级拖拽
     static func start(urls: [URL], event: NSEvent, window: NSWindow) {
         guard !urls.isEmpty else { return }
+        let items = pasteboardItems(for: urls)
 
-        let item = NSPasteboardItem()
-        // 多文件列表（每行一个）：系统标准格式，跨窗口/跨进程都能读
-        item.setString(urls.map { $0.path }.joined(separator: "\n"), forType: DragPasteboard.finderxPaths)
-        // 系统标准格式要求是"字符串数组"的属性列表；以前写成单个字符串，
-        // 结果是本应用能读、别的接收方（SwiftUI 的 NSItemProvider / 访达）读不出来
-        item.setPropertyList(urls.map { $0.path }, forType: DragPasteboard.paths)
-        item.setString(urls[0].absoluteString, forType: .fileURL)
-
-        let img = NSImage(size: NSSize(width: 44, height: 44))
-        img.lockFocus()
-        NSWorkspace.shared.icon(forFile: urls[0].path)
-            .draw(in: NSRect(x: 0, y: 0, width: 44, height: 44))
-        img.unlockFocus()
-
-        let draggingItem = NSDraggingItem(pasteboardWriter: item)
         // 拖拽图标必须**跟着鼠标**：用系统的鼠标位置（屏幕坐标，左下原点），
         // 不要用事件里的 locationInWindow 再换算 —— 快速起拖时那个值可能已经落后，
         // 图标就会和光标拉开距离（用户看到"图标在顶上、鼠标在收藏栏"）。
@@ -222,14 +237,30 @@ enum NativeDragSession {
             origin.x = min(max(origin.x, vis.minX), vis.maxX - 44)
             origin.y = min(max(origin.y, vis.minY), vis.maxY - 44)
         }
-        draggingItem.setDraggingFrame(NSRect(x: origin.x, y: origin.y, width: 44, height: 44),
-                                      contents: img)
+
+        // 每个文件各一张自己的图标、略微错开（多选拖出去像访达那样是一摞）
+        var draggingItems: [NSDraggingItem] = []
+        draggingItems.reserveCapacity(urls.count)
+        for (idx, url) in urls.enumerated() {
+            let img = NSImage(size: NSSize(width: 44, height: 44))
+            img.lockFocus()
+            NSWorkspace.shared.icon(forFile: url.path)
+                .draw(in: NSRect(x: 0, y: 0, width: 44, height: 44))
+            img.unlockFocus()
+
+            let draggingItem = NSDraggingItem(pasteboardWriter: items[idx])
+            let shift = CGFloat(min(idx, 4)) * 4
+            draggingItem.setDraggingFrame(
+                NSRect(x: origin.x + shift, y: origin.y - shift, width: 44, height: 44),
+                contents: img)
+            draggingItems.append(draggingItem)
+        }
 
         // 用一个临时视图承载拖拽会话
         guard let contentView = window.contentView else { return }
         let holder = DragSessionHolder(frame: NSRect(x: 0, y: 0, width: 1, height: 1))
         contentView.addSubview(holder)
-        let session = holder.beginDraggingSession(with: [draggingItem], event: event, source: holder)
+        let session = holder.beginDraggingSession(with: draggingItems, event: event, source: holder)
         session.draggingFormation = .pile
     }
 }

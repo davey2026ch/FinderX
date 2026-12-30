@@ -46,6 +46,7 @@ struct ListView: View {
                                 isSelected: tab.selectedURLs.contains(item.url),
                                 isHovered: hoverURL == item.url,
                                 isRenaming: renamingURL == item.url,
+                                clipboardRevision: cutRevision,
                                 renameDraft: $renameDraft,
                                 onRenameCommit: {
                                     if let newURL = FileActions.rename(item.url, to: renameDraft) {
@@ -56,7 +57,7 @@ struct ListView: View {
                                     }
                                     renamingURL = nil
                                 })
-                            .id("\(item.url.path)#\(cutRevision)")
+                            .equatable()
                             .onHover { hoverURL = $0 ? item.url : (hoverURL == item.url ? nil : hoverURL) }
                             .background(GeometryReader { g in
                                 Color.clear.preference(key: ItemFrameKey.self,
@@ -79,6 +80,8 @@ struct ListView: View {
             .onChange(of: items.count) { _, _ in
                 scrollToTop(proxy)
             }
+            // 切换目录时整块重建滚动视图（位置回顶 + 清掉懒加载残留状态）
+            .id(tab.listingURL)
             }
             .background(
                 Color(Theme.winBg)
@@ -212,6 +215,8 @@ struct ListRow: View {
     let isSelected: Bool
     let isHovered: Bool
     let isRenaming: Bool
+    /// 剪贴板版本号：变化时让行重绘（见 IconCell.clipboardRevision）
+    var clipboardRevision: Int = 0
     @Binding var renameDraft: String
     let onRenameCommit: () -> Void
     @FocusState private var focused: Bool
@@ -308,6 +313,8 @@ struct ListRow: View {
                 .frame(width: 90, alignment: .trailing)
         }
         .frame(height: 26)
+        // 整行可点：单选 / ⌘ 复选 / ⇧ 连选 / 双击打开统一由 ItemClickController 处理
+        .background(ItemClickRegion(url: item.url, tab: tab))
         // 选中的行：整行都是拖拽源，几何与框选判定共用同一份（ItemHitRectsKey）。
         //
         // ⚠️ 这两条 overlay 是互斥的：选中 → 整行可拖；未选中 → 只有图标+名字可拖、
@@ -326,29 +333,8 @@ struct ListRow: View {
                        : (isHovered ? Color(Theme.hover).opacity(0.7) : Color.clear)
         )
         // 剪切待移动：半透明（Windows 式交互）
-        .opacity(FileActions.isPendingCut(item.url) ? 0.42 : 1)
+        .opacity({ _ = clipboardRevision; return FileActions.isPendingCut(item.url) ? 0.42 : 1 }())
         .contentShape(Rectangle())
-        .onTapGesture(count: 2) { RowActions.open(item, tab: tab) }
-        .onTapGesture(count: 1) {
-            // 点文件 = 想对文件操作：把焦点从搜索框等文本控件挪走，否则之后的 ⌘X/⌘V 会被当成文本操作
-            AppDelegate.pullFocusToFiles(isEditingPath: tab.isEditingPath, renaming: tab.renamingURL != nil)
-            let flags = NSEvent.modifierFlags
-            if flags.contains(.command) {
-                tab.clickSelect(item.url, command: true)
-                return
-            }
-            if flags.contains(.shift) {
-                tab.shiftSelect(to: item.url)
-                return
-            }
-            // 访达交互：已经选中这一项时再单击 → 直接进入重命名
-            if tab.selectedURLs == [item.url] {
-                tab.renameDraft = item.name
-                tab.renamingURL = item.url
-                return
-            }
-            tab.clickSelect(item.url, command: false)
-        }
         .contextMenu { menuContent }
         // 文件夹行可以当投放目标：把别的文件拖到它身上 = 移进去
         .modifier(FolderDropIfNeeded(item: item, tab: tab))
@@ -412,7 +398,20 @@ struct ListRow: View {
     }
 
     private var sizeText: String {
-        if item.isFolderLike { return "--" }
+        // 文件夹与应用程序包不显示大小（包的大小不再同步枚举，列出来显示 "--" 更直观）
+        if item.isFolderLike || item.isPackage || item.isApplication { return "--" }
         return Fmt.fileSize(item.size)
+    }
+}
+
+// 输入没变的行跳过重绘（理由同 IconCell：选中一个文件不该让整屏行都重算）
+extension ListRow: Equatable {
+    static func == (lhs: ListRow, rhs: ListRow) -> Bool {
+        lhs.item == rhs.item
+            && lhs.isSelected == rhs.isSelected
+            && lhs.isHovered == rhs.isHovered
+            && lhs.isRenaming == rhs.isRenaming
+            && lhs.clipboardRevision == rhs.clipboardRevision
+            && lhs.tab === rhs.tab
     }
 }

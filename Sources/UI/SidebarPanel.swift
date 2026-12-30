@@ -8,6 +8,7 @@ struct SidebarPanel: View {
     @ObservedObject var state: TabState
     @ObservedObject var store = FavoritesStore.shared
     @ObservedObject var prefs = SidebarPrefsStore.shared
+    @ObservedObject var volumes = RemovableVolumesStore.shared
     @State private var renamingTagColor: Int?
     @State private var tagDraft = ""
     @State private var renamingPinnedID: UUID?
@@ -67,9 +68,9 @@ struct SidebarPanel: View {
                         .padding(.vertical, 3)
                 }
 
-                // 位置
+                // 位置（含外接磁盘 / U 盘）
                 sectionHeader("位置", collapsed: false) { }
-                ForEach(locations, id: \.url) { loc in
+                ForEach(locations) { loc in
                     droppableRow(icon: .symbol(loc.symbol),
                                title: loc.name,
                                color: Theme.textSecondary,
@@ -227,26 +228,48 @@ struct SidebarPanel: View {
             }
     }
 
-    private var locations: [(name: String, url: URL, symbol: String)] {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        var list: [(String, URL, String)] = []
-        list.append(("应用程序", URL(fileURLWithPath: "/Applications"), "square.grid.3x3.fill"))
+    private var locations: [SidebarLocation] {
+        SidebarPanel.makeLocations(home: FileManager.default.homeDirectoryForCurrentUser,
+                                   external: volumes.volumes)
+    }
+
+    /// 组装「位置」区的条目（纯函数，自检直接验证外接卷排在里面）
+    static func makeLocations(home: URL, external: [RemovableVolume]) -> [SidebarLocation] {
+        var list: [SidebarLocation] = []
+        list.append(SidebarLocation(name: "应用程序", url: URL(fileURLWithPath: "/Applications"),
+                                    symbol: "square.grid.3x3.fill"))
         let desktop = home.appendingPathComponent("Desktop")
         let docs = home.appendingPathComponent("Documents")
         let downloads = home.appendingPathComponent("Downloads")
-        if FileManager.default.fileExists(atPath: desktop.path) { list.append(("桌面", desktop, "menubar.dock.rectangle")) }
-        if FileManager.default.fileExists(atPath: docs.path) { list.append(("文稿", docs, "doc.text")) }
-        if FileManager.default.fileExists(atPath: downloads.path) { list.append(("下载", downloads, "arrow.down.circle")) }
+        if FileManager.default.fileExists(atPath: desktop.path) {
+            list.append(SidebarLocation(name: "桌面", url: desktop, symbol: "menubar.dock.rectangle"))
+        }
+        if FileManager.default.fileExists(atPath: docs.path) {
+            list.append(SidebarLocation(name: "文稿", url: docs, symbol: "doc.text"))
+        }
+        if FileManager.default.fileExists(atPath: downloads.path) {
+            list.append(SidebarLocation(name: "下载", url: downloads, symbol: "arrow.down.circle"))
+        }
         let pictures = home.appendingPathComponent("Pictures")
-        if FileManager.default.fileExists(atPath: pictures.path) { list.append(("图片", pictures, "photo")) }
-        list.append((homeAccountName(), home, "house"))
-        list.append(("Macintosh HD", URL(fileURLWithPath: "/"), "internaldrive"))
-        return list.map { (name: $0.0, url: $0.1, symbol: $0.2) }
+        if FileManager.default.fileExists(atPath: pictures.path) {
+            list.append(SidebarLocation(name: "图片", url: pictures, symbol: "photo"))
+        }
+        list.append(SidebarLocation(name: NSUserName(), url: home, symbol: "house"))
+        list.append(SidebarLocation(name: "Macintosh HD", url: URL(fileURLWithPath: "/"),
+                                    symbol: "internaldrive"))
+        // 外接磁盘 / U 盘 / 磁盘映像 / 网络卷（系统当前真实挂载的）
+        for v in external {
+            list.append(SidebarLocation(name: v.name, url: v.url, symbol: v.symbol))
+        }
+        return list
     }
+}
 
-    private func homeAccountName() -> String {
-        NSUserName()
-    }
+struct SidebarLocation: Identifiable {
+    let name: String
+    let url: URL
+    let symbol: String
+    var id: URL { url }
 }
 
 struct SidebarRow: View {

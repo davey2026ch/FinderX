@@ -95,13 +95,21 @@ struct ContentPanel: View {
                     }
                 }
             }
+            Button("新建 TXT 文件") {
+                if let u = FileActions.newTextFile(in: tab.listingURL) {
+                    tab.reload(force: true)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        tab.selectedURLs = [u]
+                    }
+                }
+            }
             // 剪贴板变化会发通知重绘（见 ContentPanel.onReceive），
             // 所以这里的「粘贴」项会随剪切状态自动变灰 / 恢复
             Button("粘贴") {
                 // 内部会刷新目标目录与所有受影响的源目录
                 state.performPaste(into: tab.listingURL)
             }
-            .disabled(!tab.hasPendingCut && FileActions.pasteboardURLs().isEmpty)
+            .disabled(!RowActions.canPaste(tab: tab))
             Divider()
             // 视图相关开关（列表/图标、预览面板、隐藏文件）统一放在工具栏的「视图选项」里，
             // 右键菜单不再重复一份 —— 用户反馈容易点错、也占地方。
@@ -257,7 +265,7 @@ enum RowActions {
                 Button("粘贴到此文件夹") {
                     state.performPaste(into: single.url)
                 }
-                .disabled(!tab.hasPendingCut && FileActions.pasteboardURLs().isEmpty)
+                .disabled(!RowActions.canPaste(tab: tab))
                 Divider()
                 Button("收藏该文件夹") {
                     _ = FavoritesStore.shared.add(url: single.url)
@@ -288,6 +296,13 @@ enum RowActions {
             FileActions.cutFileURLs(urls)
         }
         Button("复制") { FileActions.copyFileURLs(urls) }
+        // 在文件行上右键也提供「粘贴」：
+        // 用户反馈在 A 标签页复制/剪切后，切到 B 标签页经常"右键没有粘贴按钮" ——
+        // 因为点在文件上弹的是这份行菜单（以前只有空白处菜单才有粘贴）。
+        Button("粘贴") {
+            state.performPaste(into: tab.listingURL)
+        }
+        .disabled(!RowActions.canPaste(tab: tab))
         Button("制作副本") { FileActions.duplicate(urls) }
         Button("拷贝路径") { FileActions.copyPath(urls, quoted: true) }
         Menu("标记颜色") {
@@ -305,6 +320,15 @@ enum RowActions {
         }
         Divider()
         Button("压缩") { FileActions.compress(urls); tab.reload(force: true) }
+        Button("加密压缩…") {
+            // 弹框输入密码（默认 7z，可选 zip）→ 带密码压缩 → 刷新并选中生成的压缩包
+            if let archive = EncryptedArchiveAction.promptAndCompress(urls: urls) {
+                tab.reload(force: true)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    tab.selectedURLs = [archive]
+                }
+            }
+        }
         Divider()
         Button("在访达中显示") { FileActions.revealInFinder(urls) }
         if let single = single, single.isFolderLike {
@@ -317,6 +341,13 @@ enum RowActions {
             tab.clearSelection()
             tab.reload(force: true)
         }
+    }
+
+    /// 当前剪贴板里是否有可粘贴的东西（文件 / 待移动的剪切项）。
+    /// 空白处菜单与文件行菜单共用同一判断，避免两处行为不一致。
+    static func canPaste(tab: FolderTab) -> Bool {
+        // hasPendingCut 只认内存里的"活着的"待移动项；复制（或应用重启后的剪切）看剪贴板
+        tab.hasPendingCut || !FileActions.pasteboardURLs().isEmpty
     }
 
     static func showInfo(_ urls: [URL]) {

@@ -35,7 +35,12 @@ struct RootView: View {
                     Rectangle().fill(Color(Theme.separator)).frame(width: 1)
                 }
                 if let tab = tab {
+                    // 每个标签页一份独立的内容视图。
+                    // 之前所有标签页复用同一个 ContentPanel / IconsView 实例（只换 tab 对象），
+                    // 滚动位置、懒加载状态、右键菜单闭包都会跨标签页串味：
+                    // 典型表现就是「用着用着某个页签的文件看不见了，切走再切回来才恢复」。
                     ContentPanel(state: state, tab: tab)
+                        .id(tab.id)
                 } else {
                     EmptyTabsPlaceholder(state: state)
                 }

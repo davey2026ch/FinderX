@@ -83,6 +83,27 @@ enum FileActions {
         }
     }
 
+    /// 新建空白文本文件（.txt），自动避开重名；创建后选中它。
+    /// 默认名沿用 Windows 习惯「新建文本文档.txt」，同名依次为「新建文本文档 2.txt」…
+    @discardableResult
+    static func newTextFile(in dir: URL, name: String = "新建文本文档.txt") -> URL? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let (base0, ext0) = FileNaming.split(trimmed.isEmpty ? "新建文本文档.txt" : trimmed)
+        let base = base0.isEmpty ? "新建文本文档" : base0
+        let ext = ext0.isEmpty ? "txt" : ext0
+        let url = FileNaming.uniqueURL(in: dir, base: base, ext: ext)
+        do {
+            try Data().write(to: url, options: [.withoutOverwriting])
+            UndoHistory.shared.record("新建「\(url.lastPathComponent)」") {
+                UndoSupport.remove([url])
+            }
+            return url
+        } catch {
+            presentError(error, title: "无法新建文本文件")
+            return nil
+        }
+    }
+
     /// 重命名文件
     /// - Parameter presentErrors: 是否弹窗提示。自检 / 批量操作里传 false，
     ///   否则会在无人值守时弹模态框把流程卡住（曾因此反复弹"已存在同名项目"）。

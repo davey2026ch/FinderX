@@ -43,6 +43,12 @@ xcrun swiftc \
 echo "==> 拷贝资源"
 cp Resources/Info.plist "$STAGED_APP/Contents/Info.plist"
 if [ -f Resources/AppIcon.icns ]; then cp Resources/AppIcon.icns "$STAGED_APP/Contents/Resources/"; fi
+# 内置 7-Zip（加密压缩 / 解压 7z、加密 zip 用）
+if [ -f Resources/7zz ]; then
+    cp Resources/7zz "$STAGED_APP/Contents/Resources/7zz"
+    chmod +x "$STAGED_APP/Contents/Resources/7zz"
+fi
+if [ -f Resources/7z-License.txt ]; then cp Resources/7z-License.txt "$STAGED_APP/Contents/Resources/"; fi
 
 # ---------- 签名 ----------
 # 使用固定的本地自签证书签名。
@@ -57,6 +63,10 @@ if [ -f Resources/AppIcon.icns ]; then cp Resources/AppIcon.icns "$STAGED_APP/Co
 SIGN_ID="FinderX Local Code Signing"
 if security find-identity -v -p codesigning 2>/dev/null | grep -q "$SIGN_ID"; then
     echo "==> 使用固定证书签名: $SIGN_ID"
+    # 先签内置的 7zz 可执行文件，再签整个 App
+    if [ -f "$STAGED_APP/Contents/Resources/7zz" ]; then
+        codesign --force --sign "$SIGN_ID" "$STAGED_APP/Contents/Resources/7zz" 2>/dev/null || true
+    fi
     codesign --force --deep --options runtime --sign "$SIGN_ID" "$STAGED_APP" 2>/dev/null \
       || codesign --force --deep --sign "$SIGN_ID" "$STAGED_APP"
 else

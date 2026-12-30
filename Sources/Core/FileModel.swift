@@ -35,6 +35,7 @@ enum FileLoader {
         .fileResourceIdentifierKey, .nameKey, .isApplicationKey, .typeIdentifierKey,
         .tagNamesKey, .isReadableKey, .fileAllocatedSizeKey
     ]
+    private static let resourceKeySet = Set(resourceKeys)
 
     /// 快速列出目录（仅在主线程做一次 readdir + 并行属性填充）
     static func quickList(_ dir: URL) -> [FileItem] {
@@ -107,7 +108,7 @@ enum FileLoader {
         // 这里解析到真实目标再取一次属性。
         if it.isSymlink {
             let target = URL(fileURLWithPath: it.url.path).resolvingSymlinksInPath()
-            if let tv = try? target.resourceValues(forKeys: Set(resourceKeys)) {
+            if let tv = try? target.resourceValues(forKeys: resourceKeySet) {
                 it.isDirectory = tv.isDirectory ?? it.isDirectory
                 it.isPackage = tv.isPackage ?? it.isPackage
                 it.isApplication = tv.isApplication ?? it.isApplication
@@ -158,7 +159,7 @@ enum FileLoader {
             group.enter()
             probeQueue.async {
                 for k in start..<end {
-                    let v = try? urls[k].resourceValues(forKeys: Set(resourceKeys))
+                    let v = try? urls[k].resourceValues(forKeys: resourceKeySet)
                     lock.lock(); results[k] = v; lock.unlock()
                 }
                 group.leave()
@@ -169,25 +170,10 @@ enum FileLoader {
         for k in 0..<count {
             apply(results[k], to: &items[k])
         }
-        // 包的大小单独算（系统对小包不返回 totalFileSize）
-        let pkgURLs: [(Int, URL)] = items.indices.compactMap { i in
-            (items[i].isPackage && items[i].size == 0) ? (i, items[i].url) : nil
-        }
-        guard !pkgURLs.isEmpty else { return }
-        var sizes = [Int64](repeating: 0, count: pkgURLs.count)
-        let group2 = DispatchGroup()
-        for (n, pair) in pkgURLs.enumerated() {
-            group2.enter()
-            probeQueue.async {
-                let sz = packageSize(pair.1)
-                lock.lock(); sizes[n] = sz; lock.unlock()
-                group2.leave()
-            }
-        }
-        group2.wait()
-        for (n, pair) in pkgURLs.enumerated() where sizes[n] > 0 {
-            items[pair.0].size = sizes[n]
-        }
+        // ⚠️ 这里**不能**再逐个枚举应用包（.app 等）累加大小：
+        // 系统对包不返回 totalFileSize，之前对每个「size == 0 的包」都做一次全目录树枚举，
+        // 实测只列 /Applications 就要 650ms，进目录 / 选文件夹预览都会明显卡顿。
+        // 现在包的大小显示为 "--"（与文件夹一致），换取列表秒开。
     }
 
     static func refresh(_ items: [FileItem]) -> [FileItem] {
@@ -226,13 +212,30 @@ enum FileLoader {
         ["灰", "绿", "紫", "蓝", "黄", "红", "橙"][max(0, min(6, idx))]
     }
 
-    /// 预览用：目录内条目（最多 limit 条）
-    static func childPreview(of dir: URL, limit: Int = 200) -> [FileItem] {
+    /// 预览用：目录内条目（按名称排序、子文件夹在前，最多 limit 条）。
+    ///
+    /// ⚠️ 只读取判断"是不是文件夹 / 应用"所需的少量属性，**不做**完整属性填充和包大小枚举：
+    /// - 以前直接取 `contentsOfDirectory` 的原始顺序（文件系统顺序），右侧预览看起来是乱的；
+    /// - 以前还对每个条目读全部属性 + 枚举应用包大小，选一个含 App 的文件夹要等近 1 秒预览才出来。
+    static func childPreview(of dir: URL, limit: Int = 300) -> [FileItem] {
         let fm = FileManager.default
-        guard let e = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: []) else { return [] }
-        var items = e.prefix(limit).map { makeItem(for: $0, resourceValues: nil) }
-        fillAttributes(&items)
-        return items
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .isApplicationKey]
+        guard let entries = try? fm.contentsOfDirectory(at: dir,
+                                                         includingPropertiesForKeys: Array(keys),
+                                                         options: []) else { return [] }
+        var items: [FileItem] = []
+        items.reserveCapacity(entries.count)
+        for url in entries {
+            let v = try? url.resourceValues(forKeys: keys)
+            var it = FileItem(url: url, name: url.lastPathComponent,
+                              isDirectory: v?.isDirectory ?? false)
+            it.isPackage = v?.isPackage ?? false
+            it.isApplication = v?.isApplication ?? false
+            items.append(it)
+        }
+        // 与主列表同一套排序：子文件夹在前，其余按名称（本地化自然排序）
+        let sorted = sortItems(items, key: .name, ascending: true)
+        return Array(sorted.prefix(max(0, limit)))
     }
 }
 

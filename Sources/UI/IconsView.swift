@@ -80,6 +80,7 @@ struct IconsView: View {
             isHovered: hoverURL == item.url,
             iconSize: state.iconSize,
             isRenaming: renamingURL == item.url,
+            clipboardRevision: cutRevision,
             renameDraft: $renameDraft,
             onRenameCommit: {
                 if let newURL = FileActions.rename(item.url, to: renameDraft) {
@@ -91,8 +92,12 @@ struct IconsView: View {
                 renamingURL = nil
             }
         )
+        // 输入没变的格子直接跳过 body（选中一个文件时不会把整屏格子重算一遍）
+        .equatable()
         .frame(width: cellWidth, height: cellHeight)
-        .id("\(item.url.path)#\(cutRevision)")
+        // ⚠️ 这里以前套了 `.id("路径#cutRevision")`：每次复制 / 剪切，所有格子的身份全变，
+        // LazyVStack 会把整页拆掉重建 —— 容易把这一页的文件"搞丢"（看着空白，切标签才回来）。
+        // 剪贴板版本号现在作为普通参数传进 IconCell，身份稳定、内容照常刷新。
         .onHover { hoverURL = $0 ? item.url : (hoverURL == item.url ? nil : hoverURL) }
         // 上报本单元格在屏幕坐标系里的位置，供框选判定
         .background(GeometryReader { g in
@@ -145,6 +150,9 @@ struct IconsView: View {
             .onChange(of: tab.listingURL) { _, _ in scrollToTop(proxy) }
             .onChange(of: tab.searchText) { _, _ in scrollToTop(proxy) }
             .onChange(of: items.count) { _, _ in scrollToTop(proxy) }
+            // 切换目录时整块重建滚动视图：位置一定回到顶部，也不会残留上一份内容的懒加载状态
+            //（LazyVStack 在内容整体替换后有概率"一片空白"，重建是最稳的兜底）
+            .id(tab.listingURL)
             // 整个内容区任意空白处点击都能取消选中。
             //
             // ⚠️ 之前只在"行内右侧空白"和"文件下方 1pt"两个 Color.clear 上挂了
@@ -182,6 +190,8 @@ struct IconsView: View {
             viewWindowRect = r
             MarqueeProbe.recordViewWindowRect(r)
         })
+        // Ctrl / ⌘ + 滚轮缩放图标（含图片、视频缩略图）
+        .background(ScrollWheelZoomMonitor(state: state))
         .onPreferenceChange(ViewFrameKey.self) { f in
             viewFrame = f
             MarqueeProbe.recordViewFrame(f)
