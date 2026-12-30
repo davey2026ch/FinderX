@@ -231,6 +231,8 @@ extension FileActions {
     ///   - copy: true 复制；false 移动（剪切粘贴）
     @discardableResult
     static func paste(into dir: URL, copy: Bool) -> PasteResult {
+        // 网络位置是虚拟目录：不能把文件粘贴进去（剪贴板状态保持不动）
+        guard !NetworkView.applies(to: dir) else { return PasteResult() }
         // 剪切时优先用应用自己记的文件列表：
         // 剪贴板可能已经被截图等操作覆盖，这时仍应移动原来那批文件。
         var urls = pasteboardURLs()

@@ -68,6 +68,8 @@ final class FolderTab: ObservableObject, Identifiable {
 
     /// 对当前选中的第一个项目进入重命名
     func beginRenameSelected() {
+        // 网络位置里的项要么是虚拟服务器地址，要么是挂载卷挂载点 —— 都不该被重命名
+        if NetworkView.applies(to: listingURL) { NSSound.beep(); return }
         guard let u = selectedURLs.first else { NSSound.beep(); return }
         let name = u.lastPathComponent
         renameDraft = name
@@ -112,6 +114,8 @@ final class FolderTab: ObservableObject, Identifiable {
     private var watcher: DirectoryWatcher?
     /// 「应用程序」位置要同时盯 /System/Applications（合并进来的那部分）
     private var extraWatcher: DirectoryWatcher?
+    /// 网络位置的内容刷新（发现服务器 / 挂载卸载网络卷）
+    private var networkObserver: NSObjectProtocol?
     private var generation = 0
     private var didInitialLoad = false
 
@@ -122,6 +126,11 @@ final class FolderTab: ObservableObject, Identifiable {
         self.listingURL = normalized
         self.viewMode = viewMode
         load()
+        // 网络位置：发现服务器 / 挂载卸载网络卷后，如果当前正停在这里就跟着刷新
+        networkObserver = NotificationCenter.default.addObserver(
+            forName: .finderxNetworkChanged, object: nil, queue: nil) { [weak self] _ in
+                self?.handleNetworkChanged()
+            }
         // ⚠️ 必须在这里就开始监听！
         // 之前只有 navigate/goBack/goUp 等导航操作才调 startWatching()，
         // 所以「应用启动后直接显示的那个目录」是**没有任何文件系统监听**的：
@@ -227,6 +236,7 @@ final class FolderTab: ObservableObject, Identifiable {
         generation += 1
         let gen = generation
         let target = listingURL
+        if NetworkView.applies(to: target) { NetworkDiscoveryStore.shared.start() }
 
         // 首帧同步读取：一次 readdir 很快，同步做可以让界面立刻有内容，
         // 不会出现"切换目录后短暂空白"。
@@ -235,12 +245,14 @@ final class FolderTab: ObservableObject, Identifiable {
         // 才同步，于是"某个文件夹刚被移空"时界面会停留在旧列表上
         // （表现为「剪切粘贴后回到原文件夹，文件还在、还是灰的」）。
         items = FileLoader.quickListHeader(target)
+        // 网络列表来自两个主线程上的 store：快照在这里取好，后台线程不再去读它们
+        let networkSnapshot = NetworkView.applies(to: target) ? items : nil
         isLoading = false
         restoreSelectionIfFirstLoad()
 
         // 随后后台补全完整属性（大小、修改时间、种类等），再刷新一次
         BackgroundIO.queue.async { [weak self] in
-            let list = FileLoader.quickList(target)
+            let list = networkSnapshot ?? FileLoader.quickList(target)
             DispatchQueue.main.async {
                 guard let self = self, self.generation == gen else { return }
                 self.items = list
@@ -273,6 +285,7 @@ final class FolderTab: ObservableObject, Identifiable {
     /// 和 `reload(force:)` 的区别：这个会**清空选中**（还有正在进行的重命名）。
     /// 用户预期很直接：框选了一批文件，按刷新，选中框应该消失、回到刚进目录的样子。
     /// 单纯 reload 会保留选中集合（那是文件操作后刷新该有的行为，不适用于手动刷新）。
+    /// 清空选中、过滤之后的「重新打开当前目录」逻辑保持原样
     func refresh() {
         if renamingURL != nil { renamingURL = nil }
         if !selectedURLs.isEmpty { selectedURLs = [] }
@@ -329,11 +342,28 @@ final class FolderTab: ObservableObject, Identifiable {
     /// 当前是否处于"待移动"（剪切未粘贴）状态：用于「粘贴」菜单项是否可用
     var hasPendingCut: Bool { FileActions.hasLivePendingCut() }
 
+    /// 网络位置的内容变化（发现/移除服务器、挂载/卸载网络卷）
+    private func handleNetworkChanged() {
+        guard NetworkView.applies(to: listingURL) else { return }
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.handleNetworkChanged() }
+            return
+        }
+        let fresh = NetworkView.items()
+        if fresh != items { applySoftList(fresh) }
+    }
+
     private func startWatching() {
         watcher?.stop()
         extraWatcher?.stop()
         extraWatcher = nil
         let target = listingURL
+        // 网络是虚拟位置（/Network 可能根本不存在），不挂磁盘监听，改由网络变化通知刷新
+        if NetworkView.applies(to: target) {
+            NetworkDiscoveryStore.shared.start()
+            watcher = nil
+            return
+        }
         let w = DirectoryWatcher(url: target)
         w.onChange = { [weak self] in
             guard let self = self else { return }
@@ -482,6 +512,8 @@ final class FolderTab: ObservableObject, Identifiable {
     }
 
     static func openAction(for item: FileItem, useDefaultApp: Bool) -> OpenAction {
+        // 网络位置里未挂载的服务器（smb:// 等）：双击 = 交给系统连接
+        if item.isNetworkServer { return .launch }
         let ext = item.url.pathExtension.lowercased()
         // 应用：双击就是运行
         if item.isApplication || ext == "app" { return .launch }
@@ -703,7 +735,7 @@ final class FolderTab: ObservableObject, Identifiable {
         if isSearching {
             return "找到 \(displayed.count) 项"
         }
-        if kindFilter != .all {
+        if kindFilter != .all || NetworkView.applies(to: currentDirectory) {
             return "\(displayed.count) 项"
         }
         return "\(folders) 个文件夹，\(files) 个文件"
@@ -711,6 +743,7 @@ final class FolderTab: ObservableObject, Identifiable {
 
     deinit {
         watcher?.stop()
+        if let o = networkObserver { NotificationCenter.default.removeObserver(o) }
     }
 }
 

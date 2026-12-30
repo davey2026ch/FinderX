@@ -177,6 +177,8 @@ final class ItemClickController {
 
     private func scheduleRename(for url: URL, tab: FolderTab) {
         cancelPendingRename()
+        // 网络位置里的项（服务器 / 挂载点）不能重命名
+        guard !NetworkView.applies(to: tab.listingURL) else { return }
         let name = tab.items.first(where: { $0.url == url })?.name ?? url.lastPathComponent
         let work = DispatchWorkItem { [weak self, weak tab] in
             guard let self = self, let tab = tab else { return }

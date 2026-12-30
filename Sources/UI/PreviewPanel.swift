@@ -57,21 +57,28 @@ struct FolderOverview: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 8) {
-                ZStack {
-                    FolderShape()
-                        .fill(LinearGradient(colors: [
-                            Color(red: 0.45, green: 0.75, blue: 1.0),
-                            Color(red: 0.25, green: 0.57, blue: 0.92)
-                        ], startPoint: .top, endPoint: .bottom))
-                        .frame(width: 86, height: 64)
+                if NetworkView.applies(to: tab.listingURL) {
+                    Image(systemName: "network")
+                        .font(.system(size: 52, weight: .ultraLight))
+                        .foregroundColor(Color(Theme.accent).opacity(0.85))
+                        .frame(height: 76)
+                } else {
+                    ZStack {
+                        FolderShape()
+                            .fill(LinearGradient(colors: [
+                                Color(red: 0.45, green: 0.75, blue: 1.0),
+                                Color(red: 0.25, green: 0.57, blue: 0.92)
+                            ], startPoint: .top, endPoint: .bottom))
+                            .frame(width: 86, height: 64)
+                    }
+                    .frame(height: 76)
                 }
-                .frame(height: 76)
                 Text(tab.openedPackage?.lastPathComponent ?? tab.title)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(Color(Theme.textPrimary))
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
-                Text("文件夹")
+                Text(NetworkView.applies(to: tab.listingURL) ? "网络位置" : "文件夹")
                     .font(.system(size: 11))
                     .foregroundColor(Color(Theme.textTertiary))
             }

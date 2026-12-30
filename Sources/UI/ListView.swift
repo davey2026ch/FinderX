@@ -374,7 +374,11 @@ struct ListRow: View {
 
     @ViewBuilder
     private var iconView: some View {
-        if item.isApplication {
+        if let symbol = item.symbolOverride {
+            Image(systemName: symbol)
+                .font(.system(size: 12.5))
+                .foregroundColor(Color(red: 0.26, green: 0.58, blue: 0.94))
+        } else if item.isApplication {
             Image(nsImage: NSWorkspace.shared.icon(forFile: item.url.path))
                 .resizable()
                 .interpolation(.high)
@@ -391,6 +395,7 @@ struct ListRow: View {
     }
 
     private var shortKind: String {
+        if item.symbolOverride != nil, !item.kind.isEmpty { return item.kind }
         if item.isApplication { return "应用程序" }
         if item.isFolderLike { return "文件夹" }
         if !item.kind.isEmpty { return item.kind }

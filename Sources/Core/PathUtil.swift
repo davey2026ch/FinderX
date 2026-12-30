@@ -48,6 +48,11 @@ enum PathUtil {
             return FileManager.default.fileExists(atPath: u.path) ? u.standardizedFileURL : nil
         }
 
+        // 网络是虚拟位置（/Network 不一定真实存在），地址栏输入也能跳过去
+        if s == "/Network" || s == "网络" {
+            return NetworkView.url
+        }
+
         s = (s as NSString).expandingTildeInPath
 
         let url: URL
@@ -84,6 +89,7 @@ enum PathUtil {
         case fm.homeDirectoryForCurrentUser.path: return url.lastPathComponent
         case "/": return "Macintosh HD"
         case "/Applications": return "应用程序"
+        case "/Network": return "网络"
         case "/Users": return "用户"
         case "/System": return "系统"
         case "/Library": return "资源库"
@@ -112,7 +118,7 @@ enum PathUtil {
         var acc = URL(fileURLWithPath: "/")
         for c in std.pathComponents where c != "/" {
             acc = acc.appendingPathComponent(c)
-            parts.append((c, acc))
+            parts.append((acc.path == "/Network" ? "网络" : c, acc))
         }
         return parts
     }

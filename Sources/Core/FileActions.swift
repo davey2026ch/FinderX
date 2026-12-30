@@ -70,6 +70,8 @@ enum FileActions {
     /// 新建文件夹（自动避开重名）
     @discardableResult
     static func newFolder(in dir: URL, name: String = "新建文件夹") -> URL? {
+        // 网络位置是虚拟的（/Network 不一定是真实目录），不能往里建东西
+        guard !NetworkView.applies(to: dir) else { return nil }
         let url = FileNaming.uniqueURL(in: dir, base: name)
         do {
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
@@ -87,6 +89,7 @@ enum FileActions {
     /// 默认名沿用 Windows 习惯「新建文本文档.txt」，同名依次为「新建文本文档 2.txt」…
     @discardableResult
     static func newTextFile(in dir: URL, name: String = "新建文本文档.txt") -> URL? {
+        guard !NetworkView.applies(to: dir) else { return nil }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let (base0, ext0) = FileNaming.split(trimmed.isEmpty ? "新建文本文档.txt" : trimmed)
         let base = base0.isEmpty ? "新建文本文档" : base0
@@ -108,6 +111,7 @@ enum FileActions {
     /// - Parameter presentErrors: 是否弹窗提示。自检 / 批量操作里传 false，
     ///   否则会在无人值守时弹模态框把流程卡住（曾因此反复弹"已存在同名项目"）。
     static func rename(_ url: URL, to newName: String, presentErrors: Bool = true) -> URL? {
+        guard url.isFileURL else { return nil }
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != url.lastPathComponent else { return nil }
         let safe = trimmed.replacingOccurrences(of: "/", with: ":")
@@ -135,6 +139,7 @@ enum FileActions {
 
     /// 移到废纸篓（可撤销：从废纸篓搬回原处）
     static func trash(_ urls: [URL]) {
+        let urls = urls.filter { $0.isFileURL }
         guard !urls.isEmpty else { return }
         var failures: [Error] = []
         var trashed: [(back: URL, original: URL)] = []

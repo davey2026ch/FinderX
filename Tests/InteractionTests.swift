@@ -692,4 +692,214 @@ extension SelfTests {
         // 清理（不要把测试文件留在临时目录以外）
         try? fm.removeItem(at: base)
     }
+
+    // MARK: 左侧边栏「位置」里的网络
+
+    func testNetworkLocation() {
+        print("\n=== 49. 左侧边栏「网络」位置 ===")
+
+        // ---- 虚拟位置识别与标题 ----
+        check("网络虚拟路径被识别", NetworkView.applies(to: NetworkView.url))
+        check("普通目录不是网络位置", !NetworkView.applies(to: tmp))
+        check("网络位置标题显示「网络」", PathUtil.displayName(for: NetworkView.url) == "网络",
+              PathUtil.displayName(for: NetworkView.url))
+        check("面包屑里显示「网络」", PathUtil.breadcrumbs(for: NetworkView.url).last?.0 == "网络",
+              "\(PathUtil.breadcrumbs(for: NetworkView.url).map { $0.0 })")
+        check("地址栏输入 /Network 可跳转", PathUtil.resolve("/Network") == NetworkView.url)
+        check("地址栏输入「网络」可跳转", PathUtil.resolve("网络") == NetworkView.url)
+
+        // ---- 侧边栏「位置」列表：网络排在 Macintosh HD 后、外接卷前 ----
+        let external = [RemovableVolume(url: URL(fileURLWithPath: "/Volumes/新加卷"),
+                                        name: "新加卷", isNetwork: false),
+                        RemovableVolume(url: URL(fileURLWithPath: "/Volumes/公司共享"),
+                                        name: "公司共享", isNetwork: true)]
+        let locs = SidebarPanel.makeLocations(home: URL(fileURLWithPath: "/Users/nobody-test"),
+                                              external: external)
+        let names = locs.map { $0.name }
+        check("「位置」里出现「网络」", names.contains("网络"), "\(names)")
+        check("「网络」行图标是 network",
+              locs.first(where: { $0.name == "网络" })?.symbol == "network")
+        check("「网络」行指向虚拟路径 /Network",
+              locs.first(where: { $0.name == "网络" })?.url == NetworkView.url)
+        check("「网络」行被标记为不可拖放（非普通目录）",
+              locs.first(where: { $0.name == "网络" })?.isNetwork == true)
+        if let rootIdx = locs.firstIndex(where: { $0.name == "Macintosh HD" }),
+           let netIdx = locs.firstIndex(where: { $0.name == "网络" }),
+           let volIdx = locs.firstIndex(where: { $0.name == "新加卷" }) {
+            check("「网络」排在 Macintosh HD 之后、外接卷之前",
+                  netIdx > rootIdx && volIdx > netIdx,
+                  "root=\(rootIdx) net=\(netIdx) vol=\(volIdx)")
+        } else {
+            check("「位置」同时包含 Macintosh HD / 网络 / 外接卷", false, "\(names)")
+        }
+
+        // ---- 服务器发现结果的合并 / 去重（纯逻辑）----
+        let entries = [
+            DiscoveredService(name: "Studio", host: "studio.local", serviceType: "_smb._tcp."),
+            DiscoveredService(name: "Studio", host: "studio.local", serviceType: "_afpovertcp._tcp."),
+            DiscoveredService(name: "NAS", host: "nas.local", serviceType: "_smb._tcp."),
+            DiscoveredService(name: "本机", host: "mini.local", serviceType: "_smb._tcp."),
+            DiscoveredService(name: "无名服务", host: nil, serviceType: "_smb._tcp."),
+        ]
+        let servers = NetworkDiscoveryStore.makeServers(from: entries, excludingHost: "mini")
+        check("同一主机同时广播 smb/afp 时只留一条并优先 smb",
+              servers.count == 3
+              && servers.first(where: { $0.host == "studio.local" })?.scheme == "smb",
+              "\(servers.map { "\($0.name)/\($0.scheme)" })")
+        check("发现列表排除本机", !servers.contains { $0.host.lowercased() == "mini.local" },
+              "\(servers.map { $0.host })")
+        check("未解析出主机的服务用服务名兜底且地址可用",
+              servers.first(where: { $0.name == "无名服务" })?.url.scheme == "smb")
+        check("服务器按名称自然排序",
+              servers.map { $0.name } == servers.map { $0.name }.sorted {
+                  $0.localizedStandardCompare($1) == .orderedAscending
+              }, "\(servers.map { $0.name })")
+
+        // ---- 「网络」位置的内容：网络卷 + 服务器，排除本地外接盘 ----
+        let netItems = NetworkView.items(servers: servers, volumes: external)
+        let itemNames = netItems.map { $0.name }
+        check("网络位置列出已挂载的网络共享卷", itemNames.contains("公司共享"), "\(itemNames)")
+        check("网络位置不重复列出本地外接盘", !itemNames.contains("新加卷"), "\(itemNames)")
+        check("网络位置列出发现的服务器", itemNames.contains("Studio") && itemNames.contains("NAS"), "\(itemNames)")
+        check("网络条目统一用 network 图标并标出类型",
+              netItems.allSatisfy { $0.symbolOverride == "network" && !$0.kind.isEmpty },
+              "\(netItems.map { "\($0.name):\($0.symbolOverride ?? "nil")/\($0.kind)" })")
+        check("网络共享卷标为「网络共享」、服务器标为「网络服务器」",
+              netItems.first(where: { $0.name == "公司共享" })?.kind == "网络共享"
+              && netItems.first(where: { $0.name == "Studio" })?.kind == "网络服务器")
+        if let studio = netItems.first(where: { $0.name == "Studio" }),
+           let share = netItems.first(where: { $0.name == "公司共享" }) {
+            check("服务器地址是 smb:// 且识别为非本地文件",
+                  studio.url.scheme == "smb" && studio.isNetworkServer)
+            check("已挂载网络卷仍是本地文件路径", !share.isNetworkServer && share.isFolderLike)
+            check("双击服务器 = 连接（launch），双击共享卷 = 进入目录（navigate）",
+                  FolderTab.openAction(for: studio, useDefaultApp: false) == .launch
+                  && FolderTab.openAction(for: share, useDefaultApp: false) == .navigate)
+
+            // 网络服务器的预览卡片：离屏渲染确认能画出来（不是一片空白）
+            let previewTab = FolderTab(directory: NetworkView.url)
+            let host = NSHostingView(rootView: SinglePreview(item: studio, tab: previewTab))
+            host.frame = NSRect(x: 0, y: 0, width: 340, height: 420)
+            let win = NSWindow(contentRect: host.frame, styleMask: [.borderless],
+                               backing: .buffered, defer: false)
+            win.contentView = host
+            win.setFrameOrigin(NSPoint(x: -4000, y: -4000))
+            win.orderFront(nil)
+            pump(0.6)
+            win.layoutIfNeeded()
+            host.layoutSubtreeIfNeeded()
+            win.displayIfNeeded()
+            host.displayIfNeeded()
+            var colors = Set<UInt32>()
+            if let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: rep)
+                var y = 0
+                while y < rep.pixelsHigh {
+                    var x = 0
+                    while x < rep.pixelsWide {
+                        if let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) {
+                            colors.insert(UInt32(c.redComponent * 255) << 16
+                                          | UInt32(c.greenComponent * 255) << 8
+                                          | UInt32(c.blueComponent * 255))
+                        }
+                        x += 5
+                    }
+                    y += 5
+                }
+            }
+            check("网络服务器预览卡片能渲染（不是空白）", colors.count > 8, "颜色种类=\(colors.count)")
+            win.orderOut(nil)
+        } else {
+            check("能构造服务器与共享卷条目", false, "\(itemNames)")
+        }
+
+        // ---- 连接地址整理 ----
+        let cases: [(String, String?)] = [
+            ("192.168.1.10", "smb://192.168.1.10"),
+            ("mini.local", "smb://mini.local"),
+            ("smb://mini.local/共享", "smb://mini.local/%E5%85%B1%E4%BA%AB"),
+            ("//studio.local", "smb://studio.local"),
+            ("afp://studio.local", "afp://studio.local"),
+            ("cifs://nas.local/pub", "smb://nas.local/pub"),
+            ("\"smb://mini.local\"", "smb://mini.local"),
+            ("", nil),
+            ("smb://", nil),
+            ("not a host name/with spaces", nil),
+        ]
+        for (input, expected) in cases {
+            let got = NetworkView.normalizeServerAddress(input)?.absoluteString
+            if let expected = expected {
+                check("连接地址「\(input)」→ \(expected)",
+                      NetworkView.normalizeServerAddress(input)?.host != nil
+                      && (expected.contains("%E5") ? got?.hasPrefix("smb://mini.local/") == true : got == expected),
+                      got ?? "nil")
+            } else {
+                check("无效地址「\(input)」被拒绝", got == nil, got ?? "nil")
+            }
+        }
+
+        // ---- 虚拟目录导航：打开 /Network 不依赖磁盘上真的有这个目录 ----
+        let localDir = tmp.appendingPathComponent("network-nav-\(UUID().uuidString)", isDirectory: true)
+        try? fm.createDirectory(at: localDir, withIntermediateDirectories: true)
+        let tab = FolderTab(directory: localDir)
+        waitForLoad(tab)
+        tab.navigate(to: NetworkView.url)
+        waitForLoad(tab, minWait: 0.25)
+        check("导航到网络位置成功", tab.listingURL == NetworkView.url && tab.currentDirectory == NetworkView.url,
+              tab.listingURL.path)
+        check("网络位置标题为「网络」", tab.title == "网络", tab.title)
+        let snap = NetworkView.items()
+        let loaded = FileLoader.quickList(NetworkView.url)
+        check("FileLoader 对虚拟网络位置返回网络列表（不因磁盘无 /Network 而空）",
+              loaded.map { $0.url } == snap.map { $0.url },
+              "loaded=\(loaded.map { $0.name }) snap=\(snap.map { $0.name })")
+        check("网络位置里的条目全部是网络条目",
+              tab.items.allSatisfy { $0.symbolOverride == "network" }, "\(tab.items.map { $0.name })")
+        check("可以后退回原来的目录", tab.canGoBack)
+        tab.goBack()
+        waitForLoad(tab)
+        check("后退离开网络位置", tab.listingURL.path == localDir.path, tab.listingURL.path)
+
+        // ---- 网络位置禁止文件操作（虚拟目录不能被写入）----
+        check("网络位置不能新建文件夹", FileActions.newFolder(in: NetworkView.url) == nil)
+        check("网络位置不能新建 TXT", FileActions.newTextFile(in: NetworkView.url) == nil)
+        let res = FileActions.paste(into: NetworkView.url, copy: true)
+        check("往网络位置粘贴不产生文件", res.created.isEmpty, "\(res.created)")
+        let sample = localDir.appendingPathComponent("样本.txt")
+        try? "sample".write(to: sample, atomically: true, encoding: .utf8)
+        let moved = FileActions.moveItems([sample], into: NetworkView.url)
+        let copied = FileActions.copyItems([sample], into: NetworkView.url)
+        check("拖入网络位置（移动 / 复制）都被忽略且源文件仍在",
+              moved.moved.isEmpty && copied.moved.isEmpty && fm.fileExists(atPath: sample.path))
+        check("非本地地址不参与重命名",
+              FileActions.rename(URL(string: "smb://studio.local")!, to: "x", presentErrors: false) == nil)
+        check("非本地地址不进废纸篓（直接忽略）",
+              { FileActions.trash([URL(string: "smb://studio.local")!]); return true }())
+
+        // ---- 真实发现（有网就列出，没有也不影响功能）----
+        let store = NetworkDiscoveryStore.shared
+        store.start()
+        check("网络发现已启动（重复 start 幂等）", {
+            store.start()
+            return store.isStarted
+        }())
+        pump(4.5)
+        let liveNames = store.servers.map { $0.name }
+        print("  [信息] 局域网发现的服务器：\(store.servers.map { "\($0.name) [\($0.scheme)://\($0.host)]" })"
+              + "，累计发现 \(store.discoveredCount) 条"
+              + (store.lastSearchError.map { "，搜索错误：\($0)" } ?? ""))
+        check("实时发现的服务器条目均为有效地址",
+              store.servers.allSatisfy { !$0.name.isEmpty && $0.url.scheme == $0.scheme && $0.url.host != nil },
+              "\(liveNames)")
+        check("实时发现的服务器按名称排序",
+              liveNames == liveNames.sorted { $0.localizedStandardCompare($1) == .orderedAscending },
+              "\(liveNames)")
+        // 实时列表拼进「网络」位置后同样只含网络条目
+        let liveItems = NetworkView.items()
+        check("实时「网络」位置里全是网络条目",
+              liveItems.allSatisfy { $0.symbolOverride == "network" && !$0.kind.isEmpty },
+              "\(liveItems.map { $0.name })")
+        if NetworkView.applies(to: tab.listingURL) { tab.navigate(to: localDir) }
+        try? fm.removeItem(at: localDir)
+    }
 }

@@ -62,7 +62,11 @@ final class RemovableVolumesStore: ObservableObject {
     func refresh() {
         refreshCount += 1
         let fresh = Self.scan()
-        if fresh != volumes { volumes = fresh }
+        if fresh != volumes {
+            volumes = fresh
+            // 「网络」位置里也列出挂载的网络卷，挂载 / 卸载后要跟着刷新
+            NotificationCenter.default.post(name: .finderxNetworkChanged, object: nil)
+        }
     }
 
     deinit {

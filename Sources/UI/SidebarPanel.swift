@@ -68,16 +68,30 @@ struct SidebarPanel: View {
                         .padding(.vertical, 3)
                 }
 
-                // 位置（含外接磁盘 / U 盘）
+                // 位置（含网络、外接磁盘 / U 盘）
                 sectionHeader("位置", collapsed: false) { }
                 ForEach(locations) { loc in
-                    droppableRow(icon: .symbol(loc.symbol),
-                               title: loc.name,
-                               color: Theme.textSecondary,
-                               selected: isSelected(loc.url),
-                               help: loc.url.path,
-                               target: loc.url) {
-                        state.selectedTab?.navigate(to: loc.url)
+                    if loc.isNetwork {
+                        // 网络是虚拟位置：不能作为拖放目标（不能把文件"拖进 /Network"）
+                        sidebarRow(icon: .symbol(loc.symbol),
+                                   title: loc.name,
+                                   color: Theme.textSecondary,
+                                   selected: isSelected(loc.url),
+                                   help: loc.help) {
+                            state.selectedTab?.navigate(to: loc.url)
+                        }
+                        .contextMenu {
+                            Button(NetworkView.connectMenuTitle) { NetworkView.promptConnect() }
+                        }
+                    } else {
+                        droppableRow(icon: .symbol(loc.symbol),
+                                   title: loc.name,
+                                   color: Theme.textSecondary,
+                                   selected: isSelected(loc.url),
+                                   help: loc.url.path,
+                                   target: loc.url) {
+                            state.selectedTab?.navigate(to: loc.url)
+                        }
                     }
                 }
 
@@ -257,6 +271,9 @@ struct SidebarPanel: View {
         list.append(SidebarLocation(name: NSUserName(), url: home, symbol: "house"))
         list.append(SidebarLocation(name: "Macintosh HD", url: URL(fileURLWithPath: "/"),
                                     symbol: "internaldrive"))
+        // 网络（虚拟位置：局域网服务器 + 已挂载的网络卷）
+        list.append(SidebarLocation(name: NetworkView.title, url: NetworkView.url,
+                                    symbol: "network"))
         // 外接磁盘 / U 盘 / 磁盘映像 / 网络卷（系统当前真实挂载的）
         for v in external {
             list.append(SidebarLocation(name: v.name, url: v.url, symbol: v.symbol))
@@ -270,6 +287,9 @@ struct SidebarLocation: Identifiable {
     let url: URL
     let symbol: String
     var id: URL { url }
+    /// 是不是「网络」虚拟位置
+    var isNetwork: Bool { NetworkView.applies(to: url) }
+    var help: String { isNetwork ? "局域网中的服务器和共享文件夹" : url.path }
 }
 
 struct SidebarRow: View {

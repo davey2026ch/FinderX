@@ -178,7 +178,10 @@ struct IconCell: View {
     @ViewBuilder
     private var iconArea: some View {
         ZStack {
-            if item.isApplication {
+            if let symbol = item.symbolOverride {
+                // 网络位置等自定义条目：用指定符号代替默认文件夹图标
+                symbolGlyph(symbol)
+            } else if item.isApplication {
                 Image(nsImage: SystemIcons.shared.applicationIcon(for: item.url))
                     .resizable().interpolation(.high).aspectRatio(contentMode: .fit)
                     .frame(width: iconSize * 0.78, height: iconSize * 0.78)
@@ -211,6 +214,21 @@ struct IconCell: View {
                 .fill(Color(red: 0.31, green: 0.64, blue: 0.95))
                 .frame(width: iconSize * 0.34, height: iconSize * 0.16)
                 .offset(y: -iconSize * 0.10)
+        }
+    }
+
+    private func symbolGlyph(_ symbol: String) -> some View {
+        let tint = Color(red: 0.26, green: 0.58, blue: 0.94)
+        let side = iconSize * 0.72
+        return ZStack {
+            RoundedRectangle(cornerRadius: iconSize * 0.14, style: .continuous)
+                .fill(tint.opacity(0.14))
+                .frame(width: side, height: side)
+                .overlay(RoundedRectangle(cornerRadius: iconSize * 0.14, style: .continuous)
+                    .stroke(tint.opacity(0.24), lineWidth: 1))
+            Image(systemName: symbol)
+                .font(.system(size: iconSize * 0.36, weight: .medium))
+                .foregroundColor(tint)
         }
     }
 

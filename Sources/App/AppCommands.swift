@@ -51,6 +51,8 @@ extension AppDelegate {
 
     @objc func toggleFavoriteCurrent() {
         guard let dir = activeWC()?.state.selectedTab?.currentDirectory else { return }
+        // 网络是虚拟位置，没有可替身的真实目录，不能收藏
+        if NetworkView.applies(to: dir) { NSSound.beep(); return }
         let store = FavoritesStore.shared
         if let e = store.favorite(for: dir) {
             store.remove(e.id)
@@ -103,6 +105,7 @@ extension AppDelegate {
         guard let tab = activeWC()?.state.selectedTab, !tab.selectedURLs.isEmpty else {
             NSSound.beep(); return
         }
+        if NetworkView.applies(to: tab.listingURL) { NSSound.beep(); return }
         FileActions.cutFileURLs(Array(tab.selectedURLs))
         // 刷新让图标变半透明，表示"待移动"
         tab.objectWillChange.send()

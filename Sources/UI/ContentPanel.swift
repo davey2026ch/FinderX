@@ -82,43 +82,50 @@ struct ContentPanel: View {
         .contextMenu {
             // 让撤销项跟着历史变化（SwiftUI 的菜单内容会随视图重建而更新）
             let _ = refreshToken
-            Button(UndoHistory.shared.menuTitle) {
-                _ = UndoHistory.shared.undo()
-            }
-            .disabled(!UndoHistory.shared.canUndo)
-            Divider()
-            Button("新建文件夹") {
-                if let u = FileActions.newFolder(in: tab.listingURL) {
-                    tab.reload(force: true)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        tab.selectedURLs = [u]
+            if NetworkView.applies(to: tab.listingURL) {
+                // 网络是虚拟位置：只有「连接服务器」与「刷新」有意义
+                Button(NetworkView.connectMenuTitle) { NetworkView.promptConnect() }
+                Divider()
+                Button("刷新 (F5)") { tab.refresh() }
+            } else {
+                Button(UndoHistory.shared.menuTitle) {
+                    _ = UndoHistory.shared.undo()
+                }
+                .disabled(!UndoHistory.shared.canUndo)
+                Divider()
+                Button("新建文件夹") {
+                    if let u = FileActions.newFolder(in: tab.listingURL) {
+                        tab.reload(force: true)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            tab.selectedURLs = [u]
+                        }
                     }
                 }
-            }
-            Button("新建 TXT 文件") {
-                if let u = FileActions.newTextFile(in: tab.listingURL) {
-                    tab.reload(force: true)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        tab.selectedURLs = [u]
+                Button("新建 TXT 文件") {
+                    if let u = FileActions.newTextFile(in: tab.listingURL) {
+                        tab.reload(force: true)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            tab.selectedURLs = [u]
+                        }
                     }
                 }
+                // 剪贴板变化会发通知重绘（见 ContentPanel.onReceive），
+                // 所以这里的「粘贴」项会随剪切状态自动变灰 / 恢复
+                Button("粘贴") {
+                    // 内部会刷新目标目录与所有受影响的源目录
+                    state.performPaste(into: tab.listingURL)
+                }
+                .disabled(!RowActions.canPaste(tab: tab))
+                Divider()
+                // 视图相关开关（列表/图标、预览面板、隐藏文件）统一放在工具栏的「视图选项」里，
+                // 右键菜单不再重复一份 —— 用户反馈容易点错、也占地方。
+                Button("刷新 (F5)") { tab.refresh() }
+                Divider()
+                Button("在访达中打开") { NSWorkspace.shared.open(tab.listingURL) }
+                // 等于在这个目录里 `cd` —— 终端直接用当前路径作为工作目录打开
+                Button("在终端中打开") { FileActions.openInTerminal(tab.listingURL) }
+                Button("复制当前路径") { FileActions.copyPath([tab.listingURL]) }
             }
-            // 剪贴板变化会发通知重绘（见 ContentPanel.onReceive），
-            // 所以这里的「粘贴」项会随剪切状态自动变灰 / 恢复
-            Button("粘贴") {
-                // 内部会刷新目标目录与所有受影响的源目录
-                state.performPaste(into: tab.listingURL)
-            }
-            .disabled(!RowActions.canPaste(tab: tab))
-            Divider()
-            // 视图相关开关（列表/图标、预览面板、隐藏文件）统一放在工具栏的「视图选项」里，
-            // 右键菜单不再重复一份 —— 用户反馈容易点错、也占地方。
-            Button("刷新 (F5)") { tab.refresh() }
-            Divider()
-            Button("在访达中打开") { NSWorkspace.shared.open(tab.listingURL) }
-            // 等于在这个目录里 `cd` —— 终端直接用当前路径作为工作目录打开
-            Button("在终端中打开") { FileActions.openInTerminal(tab.listingURL) }
-            Button("复制当前路径") { FileActions.copyPath([tab.listingURL]) }
         }
     }
 
@@ -202,7 +209,13 @@ struct EmptyState: View {
             Text(emptyText)
                 .font(.system(size: 14, weight: .medium))
                 .foregroundColor(Color(Theme.textSecondary))
-            if !tab.isSearching && tab.kindFilter == .all {
+            if NetworkView.applies(to: tab.listingURL) {
+                if !tab.isSearching {
+                    Button(NetworkView.connectMenuTitle) { NetworkView.promptConnect() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                }
+            } else if !tab.isSearching && tab.kindFilter == .all {
                 Button("新建文件夹") {
                     if FileActions.newFolder(in: tab.listingURL) != nil { tab.reload(force: true) }
                 }
@@ -216,6 +229,7 @@ struct EmptyState: View {
     private var emptyIcon: String {
         if tab.isSearchingDeep { return "magnifyingglass" }
         if tab.isSearching { return "doc.text.magnifyingglass" }
+        if NetworkView.applies(to: tab.listingURL) { return "network" }
         if tab.openedPackage != nil { return "shippingbox" }
         if tab.kindFilter == .apps { return "app.badge" }
         return "folder"
@@ -225,6 +239,7 @@ struct EmptyState: View {
         // 正在扫描磁盘时显示进度，扫完才说"没找到"
         if tab.isSearchingDeep { return "正在全盘搜索…" }
         if tab.isSearching { return "没有找到匹配的项" }
+        if NetworkView.applies(to: tab.listingURL) { return "未发现网络中的电脑或共享文件夹" }
         if tab.openedPackage != nil { return "这个内容包是空的" }
         if tab.kindFilter == .apps { return "这里没有应用程序" }
         if tab.kindFilter == .folders { return "这里没有文件夹" }
@@ -237,7 +252,7 @@ struct EmptyState: View {
 
 enum RowActions {
     static func open(_ item: FileItem, tab: FolderTab, newTab: Bool = false) {
-        if newTab, item.isFolderLike {
+        if newTab, item.isFolderLike, item.url.isFileURL {
             tab.owner?.addTab(at: item.url)
             return
         }
@@ -247,6 +262,44 @@ enum RowActions {
     @ViewBuilder
     static func contextMenu(for items: [FileItem], tab: FolderTab, state: TabState,
                             renamingURL: Binding<URL?>, renameDraft: Binding<String>) -> some View {
+        if NetworkView.applies(to: tab.listingURL) {
+            networkContextMenu(for: items, tab: tab)
+        } else {
+            standardContextMenu(for: items, tab: tab, state: state,
+                                renamingURL: renamingURL, renameDraft: renameDraft)
+        }
+    }
+
+    /// 网络位置的右键菜单：只保留对网络项有意义的操作
+    /// （不能重命名 / 删除挂载点，也不能把服务器当普通文件夹去压缩、标记颜色…）
+    @ViewBuilder
+    static func networkContextMenu(for items: [FileItem], tab: FolderTab) -> some View {
+        if let single = items.first {
+            if NetworkView.isServerItem(single) {
+                Button("连接") { NetworkView.connect(to: single.url) }
+                Divider()
+                Button("拷贝地址") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(single.url.absoluteString, forType: .string)
+                }
+            } else {
+                Button("打开") { tab.open(single) }
+                Button("在新标签页中打开") { tab.owner?.addTab(at: single.url) }
+                Button("在新窗口中打开") {
+                    AppDelegate.shared?.openWindow(paths: [single.url], selectedIndex: 0)
+                }
+                Divider()
+                Button("拷贝路径") { FileActions.copyPath([single.url]) }
+                Button("在访达中显示") { FileActions.revealInFinder([single.url]) }
+                Divider()
+                Button("推出") { NetworkView.eject(single.url) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    static func standardContextMenu(for items: [FileItem], tab: FolderTab, state: TabState,
+                                    renamingURL: Binding<URL?>, renameDraft: Binding<String>) -> some View {
         let single = items.first
         let urls = items.map { $0.url }
         if let single = single {
@@ -351,7 +404,8 @@ enum RowActions {
     }
 
     static func showInfo(_ urls: [URL]) {
-        guard !urls.isEmpty else { return }
+        guard let first = urls.first, first.isFileURL else { return }
+        let urls = [first]
         let script = """
         tell application "Finder"
             open information window of (POSIX file "\(urls[0].path)" as alias)

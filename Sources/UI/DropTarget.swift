@@ -148,6 +148,8 @@ struct ContentDropDelegate: DropDelegate {
     var tightenHitArea: Bool = true
 
     func performDrop(info: DropInfo) -> Bool {
+        // 网络位置是虚拟目录，不接受任何文件拖入
+        guard !NetworkView.applies(to: tab.listingURL) else { return false }
         // 落点换算到 .global 坐标系，与 itemFrames 同基准
         let globalPoint = CGPoint(x: viewOrigin.x + info.location.x,
                                   y: viewOrigin.y + info.location.y)
@@ -199,6 +201,8 @@ struct ContentDropDelegate: DropDelegate {
 enum ContentDropExecutor {
     @discardableResult
     static func perform(_ providers: [NSItemProvider], into dest: URL, state: TabState) -> Bool {
+        // 网络位置是虚拟目录，不接受任何文件拖入
+        guard !NetworkView.applies(to: dest), dest.isFileURL else { return false }
         // 本应用发起的拖拽：读自包含的整组路径 → **移动**
         if let withPaths = providers.first(where: {
             $0.registeredTypeIdentifiers.contains(FileActions.dragPathsType)

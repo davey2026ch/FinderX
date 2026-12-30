@@ -166,6 +166,8 @@ extension FileActions {
     /// 移动 / 复制的共同实现
     private static func transfer(_ urls: [URL], into dir: URL, copying: Bool) -> DropResult {
         var result = DropResult()
+        // 网络位置是虚拟目录：任何拖入都忽略（否则会试图往 /Network 或 smb:// 地址搬文件）
+        guard !NetworkView.applies(to: dir), dir.isFileURL else { return result }
         let fm = FileManager.default
         var seen = Set<URL>()
         /// 搬过来的东西从哪来（撤销用）

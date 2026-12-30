@@ -70,6 +70,8 @@ struct SinglePreview: View {
     }
 
     private func reload() {
+        // 未挂载的网络服务器（smb:// 等）不是本地目录，不读磁盘；预览里显示连接卡片
+        if item.isNetworkServer { return }
         loader.load(url: item.url,
                     isDirectory: item.isFolderLike,
                     isPackage: item.isPackagesOrApp && !item.isFolderLike)
@@ -78,7 +80,11 @@ struct SinglePreview: View {
     private var header: some View {
         HStack(alignment: .top, spacing: 10) {
             Group {
-                if item.isApplication || item.isPackagesOrApp {
+                if let symbol = item.symbolOverride {
+                    Image(systemName: symbol)
+                        .font(.system(size: 24, weight: .medium))
+                        .foregroundColor(Color(red: 0.26, green: 0.58, blue: 0.94))
+                } else if item.isApplication || item.isPackagesOrApp {
                     Image(nsImage: NSWorkspace.shared.icon(forFile: item.url.path))
                         .resizable().interpolation(.high).aspectRatio(contentMode: .fit)
                 } else if item.isFolderLike {
@@ -114,6 +120,39 @@ struct SinglePreview: View {
 
     @ViewBuilder
     private var content: some View {
+        if item.isNetworkServer {
+            networkServerCard
+        } else {
+            loadedContent
+        }
+    }
+
+    /// 未挂载的网络服务器：显示地址 + 连接按钮
+    private var networkServerCard: some View {
+        VStack(spacing: 10) {
+            Image(systemName: item.symbolOverride ?? "network")
+                .font(.system(size: 40, weight: .ultraLight))
+                .foregroundColor(Color(Theme.accent).opacity(0.85))
+            Text("网络服务器")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(Color(Theme.textSecondary))
+            Text(item.url.absoluteString)
+                .font(.system(size: 11))
+                .foregroundColor(Color(Theme.textTertiary))
+                .multilineTextAlignment(.center)
+                .textSelection(.enabled)
+                .padding(.horizontal, 14)
+            Button("连接") { tab.open(item) }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .padding(.top, 2)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 20)
+    }
+
+    @ViewBuilder
+    private var loadedContent: some View {
         switch loader.payload {
         case .image(let img):
             // 保持图片本身的宽高比。
@@ -252,6 +291,7 @@ struct SinglePreview: View {
 
     /// 标题下方的一行：类型 · 大小
     private var subtitleText: String {
+        if item.symbolOverride != nil, !item.kind.isEmpty { return item.kind }
         if item.isFolderLike { return "文件夹" }
         let kind = item.kind.isEmpty ? item.ext.uppercased() + " 文件" : item.kind
         let size = Fmt.fileSize(item.size)

@@ -132,6 +132,11 @@ final class TabState: ObservableObject {
 
     @discardableResult
     func addTab(at url: URL) -> FolderTab {
+        // 未挂载的服务器地址（smb:// 等）不是目录：直接交给系统连接，不开标签页
+        if !url.isFileURL {
+            NSWorkspace.shared.open(url)
+            if let cur = selectedTab { return cur }
+        }
         let tab = FolderTab(directory: url, viewMode: selectedTab?.viewMode ?? .icons)
         // 新标签页继承当前标签的隐藏文件显示设置，避免行为突变
         if let cur = selectedTab { tab.showHidden = cur.showHidden }

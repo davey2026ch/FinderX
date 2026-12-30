@@ -260,12 +260,18 @@ private struct FavoriteStar: View {
 
     private var existing: FavoriteItem? { store.favorite(for: tab.currentDirectory) }
 
+    @ViewBuilder
     var body: some View {
-        StarButton(isOn: existing != nil, enabled: true) {
-            if let e = existing {
-                withAnimation { store.remove(e.id) }
-            } else {
-                withAnimation { _ = store.add(url: tab.currentDirectory) }
+        if NetworkView.applies(to: tab.currentDirectory) {
+            // 网络是虚拟位置，不能收藏（没有可替身的真实目录）
+            EmptyView()
+        } else {
+            StarButton(isOn: existing != nil, enabled: true) {
+                if let e = existing {
+                    withAnimation { store.remove(e.id) }
+                } else {
+                    withAnimation { _ = store.add(url: tab.currentDirectory) }
+                }
             }
         }
     }

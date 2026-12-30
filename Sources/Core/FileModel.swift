@@ -17,6 +17,8 @@ struct FileItem: Identifiable, Hashable {
     var kind: String = ""
     var tagColors: [Int] = []
     var linkTarget: String? = nil
+    /// 自定义图标（SF Symbol 名）：网络位置里的服务器 / 网络共享卷用它覆盖默认的文件夹图标
+    var symbolOverride: String? = nil
 
     var id: URL { url }
 
@@ -39,6 +41,8 @@ enum FileLoader {
 
     /// 快速列出目录（仅在主线程做一次 readdir + 并行属性填充）
     static func quickList(_ dir: URL) -> [FileItem] {
+        // 网络是虚拟位置（不要求磁盘上真有 /Network 目录），内容来自发现的服务与挂载的网络卷
+        if NetworkView.applies(to: dir) { return NetworkView.items() }
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: dir.path, isDirectory: &isDir) else { return [] }
@@ -61,6 +65,7 @@ enum FileLoader {
 
     /// 只读目录项名（不填充属性），用于首帧快速显示
     static func quickListHeader(_ dir: URL) -> [FileItem] {
+        if NetworkView.applies(to: dir) { return NetworkView.items() }
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: []) else { return [] }
         var items = entries.map { url in
@@ -336,5 +341,11 @@ extension FileItem {
         isPackage || isApplication
             || ["app", "appex", "xcodeproj", "bundle", "framework",
                 "playground", "workflow"].contains(ext)
+    }
+
+    /// 不是本地文件地址（例如网络位置里未挂载的 smb:// 服务器）
+    var isNetworkServer: Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return scheme != "file"
     }
 }

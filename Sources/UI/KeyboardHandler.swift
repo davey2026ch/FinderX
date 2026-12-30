@@ -72,6 +72,8 @@ struct KeyboardHandler: ViewModifier {
 
         switch e.keyCode {
         case 51, 117: // Delete / Forward Delete
+            // 网络位置里的项是挂载点 / 服务器地址，不能删
+            if NetworkView.applies(to: tab.listingURL) { NSSound.beep(); return true }
             let sel = tab.selectedItems
             guard !sel.isEmpty else { return false }
             if opt {
@@ -85,7 +87,7 @@ struct KeyboardHandler: ViewModifier {
 
         case 36, 76: // Return / Enter
             if let p = tab.primarySelection {
-                if shift {
+                if shift, p.url.isFileURL {
                     tab.owner?.addTab(at: p.isFolderLike ? p.url : p.url.deletingLastPathComponent())
                 } else {
                     tab.open(p)
@@ -167,12 +169,14 @@ struct KeyboardHandler: ViewModifier {
             // 图标变半透明；⌘V 才真正 move）。
             // ⚠️ 以前这里没有 "x" 分支，选中多个文件后按 ⌘X 完全没反应，
             // 用户只能一个个剪切（或走右键菜单）。
+            if NetworkView.applies(to: tab.listingURL) { NSSound.beep(); return true }
             let urls = tab.selectedItems.map { $0.url }
             guard !urls.isEmpty else { return true }
             FileActions.cutFileURLs(urls)
             return true
         case "v":
             // 剪切 → 移动并清掉灰色；复制 → 拷贝。内部会刷新目标目录和所有受影响的源目录
+            // （网络位置是虚拟目录，粘贴为空操作，FileClipboard 已拦截）
             state.performPaste(into: tab.listingURL)
             return true
         case "o":
@@ -184,7 +188,7 @@ struct KeyboardHandler: ViewModifier {
             state.searchFocusedToken += 1
             return true
         case "i":
-            if let p = tab.primarySelection { RowActions.showInfo([p.url]) }
+            if let p = tab.primarySelection, p.url.isFileURL { RowActions.showInfo([p.url]) }
             return true
         default:
             return false
