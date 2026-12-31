@@ -167,6 +167,60 @@ extension SelfTests {
               "\(String(describing: pasteReports.first))")
         check("同步粘贴：结果记录搬运字节", pr.bytesMoved == 3, "\(pr.bytesMoved)")
 
+        // --- 取消令牌：分块复制中途取消（清理半成品、源文件不动） ---
+        let cancel = TransferCancellation()
+        check("取消令牌初始未取消", !cancel.isCancelled)
+        let cancelSrc = root.appendingPathComponent("cancel-src.bin")
+        let cancelDst = root.appendingPathComponent("cancel-dst.bin")
+        let cancelSize = 4_200_000
+        fm.createFile(atPath: cancelSrc.path, contents: Data(repeating: 0x7A, count: cancelSize))
+        TransferEngine.allowClone = false
+        var cancelUpdates: [TransferProgressUpdate] = []
+        let cancelTracker = TransferProgressTracker(urls: [cancelSrc], throttle: 0, cancellation: cancel,
+                                                    callback: { update in
+            cancelUpdates.append(update)
+            if update.completedBytes > 0 { cancel.cancel() }
+        })
+        var gotCancelledError = false
+        do {
+            try TransferEngine.copyItem(from: cancelSrc, to: cancelDst,
+                                        reporter: cancelTracker, cancellation: cancel)
+        } catch is TransferCancelledError {
+            gotCancelledError = true
+        } catch {
+            check("中途取消不报其它错误", false, error.localizedDescription)
+        }
+        cancelTracker.finish()
+        TransferEngine.allowClone = true
+        check("取消令牌置位后 isCancelled=true", cancel.isCancelled)
+        check("分块复制可在中途取消", gotCancelledError)
+        check("中途取消后目标不留半成品", !fm.fileExists(atPath: cancelDst.path))
+        check("中途取消后源文件完好", fm.fileExists(atPath: cancelSrc.path)
+              && ((try? fm.attributesOfItem(atPath: cancelSrc.path))?[.size] as? Int) == cancelSize)
+        check("中途取消前已上报过部分进度",
+              cancelUpdates.contains { $0.completedBytes > 0 && $0.completedBytes < Int64(cancelSize) })
+
+        // --- 预取消：核心粘贴直接返回 cancelled、不动磁盘 ---
+        let preCancel = TransferCancellation()
+        preCancel.cancel()
+        let preSrc = root.appendingPathComponent("pre-cancel.txt")
+        let preDst = root.appendingPathComponent("pre-cancel-dst")
+        try? fm.createDirectory(at: preDst, withIntermediateDirectories: true)
+        try? "keep".write(to: preSrc, atomically: true, encoding: .utf8)
+        let preResult = FileActions.executePaste(plan: FileActions.PastePlan(urls: [preSrc], copy: true),
+                                                 into: preDst, presentErrors: false,
+                                                 progress: nil, cancellation: preCancel)
+        check("已取消的粘贴直接返回 cancelled", preResult.cancelled && preResult.created.isEmpty)
+        check("已取消的粘贴不产生任何文件",
+              ((try? fm.contentsOfDirectory(atPath: preDst.path))?.isEmpty ?? false)
+              && fm.fileExists(atPath: preSrc.path))
+
+        // --- 任务对象取消状态 ---
+        let cancelJob = TransferJob(operation: .copy, itemCount: 1, singleName: "x.bin")
+        check("任务初始不是取消中", !cancelJob.state.isCancelling && !cancelJob.cancellation.isCancelled)
+        cancelJob.cancel()
+        check("点取消后任务进入取消中", cancelJob.state.isCancelling && cancelJob.cancellation.isCancelled)
+
         // --- 传输中心：复制粘贴 → 任务结束 + 完成提示 + 目标标签自动刷新 ---
         let center = TransferCenter.shared
         center.runSynchronouslyForTest = true
@@ -282,6 +336,26 @@ extension SelfTests {
         check("失败传输：弹出失败提示", center.notices.last?.style == .failure,
               center.notices.last?.title ?? "无")
 
+        // --- 传输中心取消：任务清理 + 取消提示 + 不产生文件 ---
+        center.resetForTest()
+        let cancelDropFile = root.appendingPathComponent("cancel-drop.txt")
+        try? "cancel me".write(to: cancelDropFile, atomically: true, encoding: .utf8)
+        center.onJobCreatedForTest = { job in job.cancel() }
+        let cancelDropJob = center.startDrop(urls: [cancelDropFile], into: dirB,
+                                             copying: true, owner: dropCopyState)
+        center.onJobCreatedForTest = nil
+        check("取消：创建了任务", cancelDropJob != nil)
+        check("取消：任务从进行中列表移除", center.jobs.isEmpty)
+        check("取消：目标没有产生文件",
+              !fm.fileExists(atPath: dirB.appendingPathComponent("cancel-drop.txt").path))
+        check("取消：源文件保持原样", fm.fileExists(atPath: cancelDropFile.path))
+        if let cn = center.notices.last {
+            check("取消：弹出取消提示", cn.style == .cancelled && cn.title.contains("已取消"),
+                  "\(cn.style) / \(cn.title)")
+        } else {
+            check("取消：弹出取消提示", false, "没有提示")
+        }
+
         // --- 提示可关闭 ---
         if let notice = center.notices.last {
             center.dismissNotice(notice.id)
@@ -293,7 +367,7 @@ extension SelfTests {
             title: "正在复制 3 项", operation: .copy, phase: .running,
             totalBytes: 3_000_000, completedBytes: 1_500_000,
             totalItems: 3, completedItems: 1, currentName: "big-file.bin",
-            bytesPerSecond: 12_000_000))
+            bytesPerSecond: 12_000_000), onCancel: {})
         let host = NSHostingView(rootView: VStack(spacing: 8) {
             card
             TransferNoticeBanner(notice: TransferNotice(title: "已复制 1 项「a.txt」",

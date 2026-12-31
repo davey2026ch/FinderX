@@ -229,6 +229,8 @@ extension FileActions {
         var failureMessages: [String] = []
         /// 实际搬运的字节数（完成提示显示大小用）
         var bytesMoved: Int64 = 0
+        /// 用户主动取消（已完成的项保留，当前项半成品已清理）
+        var cancelled = false
     }
 
     /// 一次粘贴任务的准备结果：在主线程把剪贴板 / 剪切备份读好，再交给后台执行
@@ -262,11 +264,14 @@ extension FileActions {
     }
 
     /// 执行已准备好的粘贴（可在后台线程运行）。
-    /// - Parameter progress: 进度回调（在调用线程上触发）
+    /// - Parameters:
+    ///   - progress: 进度回调（在调用线程上触发）
+    ///   - cancellation: 取消令牌（大文件按分块检查，目录按项检查）
     @discardableResult
     static func executePaste(plan: PastePlan, into dir: URL,
                              presentErrors: Bool = true,
-                             progress: ((TransferProgressUpdate) -> Void)? = nil) -> PasteResult {
+                             progress: ((TransferProgressUpdate) -> Void)? = nil,
+                             cancellation: TransferCancellation? = nil) -> PasteResult {
         // 网络位置是虚拟目录：不能把文件粘贴进去
         guard !NetworkView.applies(to: dir), dir.isFileURL else { return PasteResult() }
         let urls = plan.urls
@@ -277,10 +282,19 @@ extension FileActions {
         /// 记录"搬过来的东西从哪来"，撤销时按原路搬回去
         var movedFrom: [(dest: URL, source: URL)] = []
         let tracker: TransferProgressTracker? = progress.map {
-            TransferProgressTracker(urls: urls, callback: $0)
+            TransferProgressTracker(urls: urls, cancellation: cancellation, callback: $0)
+        }
+        if cancellation?.isCancelled == true {
+            tracker?.finish()
+            result.cancelled = true
+            return result
         }
 
         for u in urls {
+            if cancellation?.isCancelled == true {
+                result.cancelled = true
+                break
+            }
             let sameDir = PathUtil.sameDirectory(u.deletingLastPathComponent(), dir)
             // 同目录粘贴：一律当作"生成副本"，自动加序号（与访达一致）
             let isMove = !copy && !sameDir
@@ -291,14 +305,23 @@ extension FileActions {
             let dest = FileNaming.availableURL(for: u, in: dir)
             do {
                 if isMove {
-                    try TransferEngine.moveItem(from: u, to: dest, reporter: tracker)
+                    try TransferEngine.moveItem(from: u, to: dest, reporter: tracker,
+                                                cancellation: cancellation)
                     movedFrom.append((dest, u))
                     // 移动成功：源目录内容变了，必须刷新
                     result.affectedSourceDirs.insert(u.deletingLastPathComponent().standardizedFileURL)
                 } else {
-                    try TransferEngine.copyItem(from: u, to: dest, reporter: tracker)
+                    try TransferEngine.copyItem(from: u, to: dest, reporter: tracker,
+                                                cancellation: cancellation)
                 }
                 result.created.append(dest)
+            } catch is TransferCancelledError {
+                // 取消：引擎已清理当前项的半成品；保留此前已完成的项
+                if fm.fileExists(atPath: dest.path), fm.fileExists(atPath: u.path) {
+                    try? fm.removeItem(at: dest)
+                }
+                result.cancelled = true
+                break
             } catch {
                 // 清掉可能留下的半成品（availableURL 已保证目标原本不存在）
                 if fm.fileExists(atPath: dest.path), fm.fileExists(atPath: u.path) {

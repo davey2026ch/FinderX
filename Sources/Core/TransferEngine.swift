@@ -29,6 +29,27 @@ struct TransferProgressUpdate: Equatable {
     var bytesPerSecond: Double
 }
 
+/// 取消令牌：界面点「取消」时置位，引擎在扫描 / 每个文件 / 每个分块处检查
+final class TransferCancellation {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+}
+
+/// 传输被用户取消（引擎已清理当前项的半成品，源文件保持原样）
+struct TransferCancelledError: Error {}
+
 /// 滑动窗口测速器（纯逻辑，便于自检）
 struct SpeedMeter {
     private var samples: [(time: TimeInterval, bytes: Int64)] = []
@@ -81,9 +102,11 @@ final class TransferProgressTracker {
     /// - Parameters:
     ///   - urls: 本次操作涉及的顶层项（会先扫描总量）
     ///   - throttle: 两次回调的最小间隔（默认 0.08s ≈ 12 次/秒；自检可传 0）
+    ///   - cancellation: 取消令牌（扫描大目录时也能及时停下）
     ///   - now: 单调时钟（自检可注入）
     init(urls: [URL],
          throttle: TimeInterval = 0.08,
+         cancellation: TransferCancellation? = nil,
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          callback: @escaping (TransferProgressUpdate) -> Void) {
         self.callback = callback
@@ -91,7 +114,8 @@ final class TransferProgressTracker {
         self.now = now
         var total = TransferStats()
         for u in urls {
-            let s = TransferEngine.stats(of: u)
+            if cancellation?.isCancelled == true { break }
+            let s = TransferEngine.stats(of: u, cancellation: cancellation)
             statsByPath[u.standardizedFileURL.path] = s
             total.bytes += s.bytes
             total.items += s.items
@@ -149,8 +173,9 @@ enum TransferEngine {
 
     // MARK: 统计
 
-    /// 统计一个路径包含多少字节 / 条目（不跟随符号链接）
-    static func stats(of url: URL) -> TransferStats {
+    /// 统计一个路径包含多少字节 / 条目（不跟随符号链接；取消时提前结束）
+    static func stats(of url: URL, cancellation: TransferCancellation? = nil) -> TransferStats {
+        if cancellation?.isCancelled == true { return TransferStats() }
         var st = stat()
         let ok = url.path.withCString { lstat($0, &st) } == 0
         guard ok else { return TransferStats(bytes: 0, items: 1) }
@@ -159,7 +184,8 @@ enum TransferEngine {
             var total = TransferStats(bytes: 0, items: 1)
             if let names = try? FileManager.default.contentsOfDirectory(atPath: url.path) {
                 for name in names {
-                    let child = stats(of: url.appendingPathComponent(name))
+                    if cancellation?.isCancelled == true { break }
+                    let child = stats(of: url.appendingPathComponent(name), cancellation: cancellation)
                     total.bytes += child.bytes
                     total.items += child.items
                 }
@@ -173,27 +199,36 @@ enum TransferEngine {
         return TransferStats(bytes: 0, items: 1)
     }
 
-    static func measure(_ urls: [URL]) -> TransferStats {
+    static func measure(_ urls: [URL], cancellation: TransferCancellation? = nil) -> TransferStats {
         var total = TransferStats()
         for u in urls {
-            let s = stats(of: u)
+            if cancellation?.isCancelled == true { break }
+            let s = stats(of: u, cancellation: cancellation)
             total.bytes += s.bytes
             total.items += s.items
         }
         return total
     }
 
+    private static func checkCancelled(_ cancellation: TransferCancellation?) throws {
+        if cancellation?.isCancelled == true { throw TransferCancelledError() }
+    }
+
     // MARK: 复制
 
     /// 复制单个顶层项（文件 / 文件夹 / 符号链接）；目标已存在会失败（调用方先用 availableURL 选好唯一名）
     static func copyItem(from src: URL, to dst: URL,
-                         reporter: TransferProgressTracker? = nil) throws {
-        try copyItemRecursive(from: src, to: dst, reporter: reporter, topLevel: true)
+                         reporter: TransferProgressTracker? = nil,
+                         cancellation: TransferCancellation? = nil) throws {
+        try copyItemRecursive(from: src, to: dst, reporter: reporter,
+                              cancellation: cancellation, topLevel: true)
     }
 
     private static func copyItemRecursive(from src: URL, to dst: URL,
                                           reporter: TransferProgressTracker?,
+                                          cancellation: TransferCancellation?,
                                           topLevel: Bool) throws {
+        try checkCancelled(cancellation)
         var st = stat()
         guard src.path.withCString({ lstat($0, &st) }) == 0 else {
             throw posixError()
@@ -213,19 +248,27 @@ enum TransferEngine {
         if kind == S_IFDIR {
             // 快路径：整棵目录 clonefile（同卷 APFS 瞬间完成）
             if allowClone && clonefile(src.path, dst.path, 0) == 0 {
-                let s = reporter?.stats(for: src) ?? (reporter != nil ? stats(of: src) : TransferStats())
+                if cancellation?.isCancelled == true {
+                    try? FileManager.default.removeItem(at: dst)
+                    throw TransferCancelledError()
+                }
+                let s = reporter?.stats(for: src)
+                    ?? (reporter != nil ? stats(of: src, cancellation: cancellation) : TransferStats())
                 reporter?.add(bytes: s.bytes, items: s.items)
                 return
             }
             // 慢路径：逐项分块复制（跨卷 / 外接盘）
             do {
+                try checkCancelled(cancellation)
                 try FileManager.default.createDirectory(at: dst, withIntermediateDirectories: false)
                 let children = (try? FileManager.default.contentsOfDirectory(at: src,
                                                                              includingPropertiesForKeys: nil,
                                                                              options: [])) ?? []
                 for child in children {
+                    try checkCancelled(cancellation)
                     let target = dst.appendingPathComponent(child.lastPathComponent)
-                    try copyItemRecursive(from: child, to: target, reporter: reporter, topLevel: false)
+                    try copyItemRecursive(from: child, to: target, reporter: reporter,
+                                          cancellation: cancellation, topLevel: false)
                 }
                 copyMetadataBestEffort(src: src, dst: dst, sourceStat: st)
                 reporter?.add(items: 1)
@@ -239,11 +282,16 @@ enum TransferEngine {
         if kind == S_IFREG {
             // 快路径：单个文件 clonefile
             if allowClone && clonefile(src.path, dst.path, 0) == 0 {
+                if cancellation?.isCancelled == true {
+                    try? FileManager.default.removeItem(at: dst)
+                    throw TransferCancelledError()
+                }
                 reporter?.add(bytes: Int64(st.st_size), items: 1)
                 return
             }
             do {
-                try copyFileContents(from: src, to: dst, sourceStat: st, reporter: reporter)
+                try copyFileContents(from: src, to: dst, sourceStat: st,
+                                     reporter: reporter, cancellation: cancellation)
                 reporter?.add(items: 1)
             } catch {
                 try? FileManager.default.removeItem(at: dst)
@@ -253,14 +301,16 @@ enum TransferEngine {
         }
 
         // 其它特殊文件（设备 / 管道等）：交给 FileManager 兜底
+        try checkCancelled(cancellation)
         try FileManager.default.copyItem(at: src, to: dst)
         reporter?.add(bytes: 0, items: 1)
     }
 
-    /// 分块读写复制 + 保留元数据（跨卷时走这里）
+    /// 分块读写复制 + 保留元数据（跨卷时走这里）；每个分块前后检查取消
     private static func copyFileContents(from src: URL, to dst: URL,
                                          sourceStat st: stat,
-                                         reporter: TransferProgressTracker?) throws {
+                                         reporter: TransferProgressTracker?,
+                                         cancellation: TransferCancellation?) throws {
         let sfd = open(src.path, O_RDONLY | O_NOFOLLOW)
         guard sfd >= 0 else { throw posixError() }
         defer { close(sfd) }
@@ -272,6 +322,7 @@ enum TransferEngine {
         defer { buffer.deallocate() }
 
         while true {
+            try checkCancelled(cancellation)
             let n = read(sfd, buffer, chunkSize)
             if n < 0 {
                 if errno == EINTR { continue }
@@ -280,6 +331,7 @@ enum TransferEngine {
             if n == 0 { break }
             var written = 0
             while written < n {
+                try checkCancelled(cancellation)
                 let w = write(dfd, buffer.advanced(by: written), n - written)
                 if w < 0 {
                     if errno == EINTR { continue }
@@ -320,7 +372,9 @@ enum TransferEngine {
 
     /// 移动单个顶层项：同卷 rename（瞬间）；跨卷复制（带进度）后删源
     static func moveItem(from src: URL, to dst: URL,
-                         reporter: TransferProgressTracker? = nil) throws {
+                         reporter: TransferProgressTracker? = nil,
+                         cancellation: TransferCancellation? = nil) throws {
+        try checkCancelled(cancellation)
         reporter?.begin(name: src.lastPathComponent)
         var s = stat(), d = stat()
         let okS = src.path.withCString { lstat($0, &s) } == 0
@@ -331,13 +385,20 @@ enum TransferEngine {
         }
         if s.st_dev == d.st_dev {
             // 同卷：rename，O(1)
-            let s0 = reporter?.stats(for: src) ?? (reporter != nil ? stats(of: src) : TransferStats())
+            try checkCancelled(cancellation)
+            let s0 = reporter?.stats(for: src)
+                ?? (reporter != nil ? stats(of: src, cancellation: cancellation) : TransferStats())
             try FileManager.default.moveItem(at: src, to: dst)
             reporter?.add(bytes: s0.bytes, items: s0.items)
             return
         }
-        // 跨卷：复制到目标成功后再删源；失败则清掉半成品
-        try copyItemRecursive(from: src, to: dst, reporter: reporter, topLevel: true)
+        // 跨卷：复制到目标成功后再删源；取消或失败则清掉半成品、源保持原样
+        try copyItemRecursive(from: src, to: dst, reporter: reporter,
+                              cancellation: cancellation, topLevel: true)
+        if cancellation?.isCancelled == true {
+            try? FileManager.default.removeItem(at: dst)
+            throw TransferCancelledError()
+        }
         do {
             try FileManager.default.removeItem(at: src)
         } catch {

@@ -82,6 +82,8 @@ struct TransferJobState: Equatable {
     var completedItems: Int = 0
     var currentName: String = ""
     var bytesPerSecond: Double = 0
+    /// 已点击取消、正在等引擎停下
+    var isCancelling: Bool = false
 
     /// 0...1 的进度：有字节按字节算，全是空文件/空目录时按条目数算
     var fraction: Double {
@@ -111,6 +113,8 @@ final class TransferJob: ObservableObject, Identifiable {
     /// 发起操作的窗口（TabState 身份）；只有这个窗口显示进度卡与完成提示
     let ownerID: ObjectIdentifier?
     let startedAt = Date()
+    /// 取消令牌：界面点「取消」时置位，传输引擎在分块 / 逐项处检查
+    let cancellation = TransferCancellation()
     @Published private(set) var state: TransferJobState
 
     init(operation: TransferOperation, itemCount: Int, singleName: String?,
@@ -140,6 +144,15 @@ final class TransferJob: ObservableObject, Identifiable {
         }
         state = s
     }
+
+    /// 界面点「取消」：置位取消令牌，引擎会在下一个分块 / 下一项处停下并清理半成品
+    func cancel() {
+        guard !state.isCancelling else { return }
+        cancellation.cancel()
+        var s = state
+        s.isCancelling = true
+        state = s
+    }
 }
 
 struct TransferNotice: Identifiable, Equatable {
@@ -148,6 +161,7 @@ struct TransferNotice: Identifiable, Equatable {
         case warning
         case failure
         case info
+        case cancelled
     }
 
     let id: UUID
@@ -168,7 +182,7 @@ struct TransferNotice: Identifiable, Equatable {
 
     var displayDuration: TimeInterval {
         switch style {
-        case .success, .info: return 3.5
+        case .success, .info, .cancelled: return 3.5
         case .warning, .failure: return 6
         }
     }
@@ -184,6 +198,8 @@ final class TransferCenter: ObservableObject {
 
     /// 自检用：同步在当前线程跑完整条流程（不依赖主队列异步回调）
     var runSynchronouslyForTest = false
+    /// 自检用：任务刚创建、开始搬运前回调（可在这里调用 job.cancel() 验证取消链路）
+    var onJobCreatedForTest: ((TransferJob) -> Void)?
 
     private let queue = DispatchQueue(label: "com.finderx.transfer",
                                       qos: .userInitiated,
@@ -204,12 +220,14 @@ final class TransferCenter: ObservableObject {
         let job = TransferJob(operation: op, itemCount: plan.urls.count, singleName: single,
                               ownerID: owner.map { ObjectIdentifier($0) })
         jobs.append(job)
+        onJobCreatedForTest?(job)
 
         let body = { [weak self] in
             let started = ProcessInfo.processInfo.systemUptime
-            let result = FileActions.executePaste(plan: plan, into: dir, presentErrors: false) { update in
+            let result = FileActions.executePaste(plan: plan, into: dir, presentErrors: false,
+                                                  progress: { update in
                 self?.report(update, to: job)
-            }
+            }, cancellation: job.cancellation)
             let duration = ProcessInfo.processInfo.systemUptime - started
             var dirs = result.affectedSourceDirs
             dirs.insert(dir.standardizedFileURL)
@@ -219,6 +237,7 @@ final class TransferCenter: ObservableObject {
                                           skipped: 0,
                                           bytes: result.bytesMoved,
                                           duration: duration,
+                                          cancelled: result.cancelled,
                                           ownerID: owner.map { ObjectIdentifier($0) })
             self?.complete(job: job, owner: owner, dirs: dirs, notice: notice)
         }
@@ -245,12 +264,14 @@ final class TransferCenter: ObservableObject {
         let job = TransferJob(operation: op, itemCount: cleaned.count, singleName: single,
                               ownerID: owner.map { ObjectIdentifier($0) })
         jobs.append(job)
+        onJobCreatedForTest?(job)
 
         let body = { [weak self] in
             let started = ProcessInfo.processInfo.systemUptime
-            let result = FileActions.transfer(cleaned, into: dir, copying: copying) { update in
+            let result = FileActions.transfer(cleaned, into: dir, copying: copying,
+                                              progress: { update in
                 self?.report(update, to: job)
-            }
+            }, cancellation: job.cancellation)
             let duration = ProcessInfo.processInfo.systemUptime - started
             var dirs = result.affectedDirs
             dirs.insert(dir.standardizedFileURL)
@@ -265,6 +286,7 @@ final class TransferCenter: ObservableObject {
                                           skipped: result.skipped.count,
                                           bytes: result.bytesMoved,
                                           duration: duration,
+                                          cancelled: result.cancelled,
                                           ownerID: owner.map { ObjectIdentifier($0) })
             self?.complete(job: job, owner: owner, dirs: dirs, notice: notice) {
                 completion?(result)
@@ -316,9 +338,20 @@ final class TransferCenter: ObservableObject {
     private func makeNotice(operation: TransferOperation, createdNames: [String],
                             failures: [String], skipped: Int,
                             bytes: Int64, duration: TimeInterval,
+                            cancelled: Bool = false,
                             ownerID: ObjectIdentifier?) -> TransferNotice? {
         let verb = operation.verb
         let count = createdNames.count
+        if cancelled {
+            var parts: [String] = []
+            if count > 0 { parts.append("已完成 \(count) 项") }
+            parts.append(TransferFormat.duration(duration))
+            if !failures.isEmpty { parts.append("\(failures.count) 项未完成") }
+            let title = count > 0 ? "已取消\(verb)，已完成 \(count) 项" : "已取消\(verb)"
+            return TransferNotice(title: title,
+                                  detail: parts.joined(separator: " · "),
+                                  style: .cancelled, ownerID: ownerID)
+        }
         let namePart: String = {
             if count == 1, let name = createdNames.first { return "「\(name)」" }
             return " \(count) 项"
@@ -376,5 +409,6 @@ final class TransferCenter: ObservableObject {
         dismissWork.removeAll()
         jobs.removeAll()
         notices.removeAll()
+        onJobCreatedForTest = nil
     }
 }

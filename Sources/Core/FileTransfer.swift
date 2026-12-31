@@ -152,6 +152,8 @@ extension FileActions {
         var failureMessages: [String] = []
         /// 实际搬运的字节数（完成提示显示大小用）
         var bytesMoved: Int64 = 0
+        /// 用户主动取消（已完成的项保留，当前项半成品已清理）
+        var cancelled = false
     }
 
     /// 把一批文件/文件夹移动到目标目录（拖放用，同步版本）。
@@ -170,10 +172,13 @@ extension FileActions {
     }
 
     /// 移动 / 复制的共同实现（可在后台线程运行）
-    /// - Parameter progress: 进度回调（在调用线程上触发）
+    /// - Parameters:
+    ///   - progress: 进度回调（在调用线程上触发）
+    ///   - cancellation: 取消令牌（大文件按分块检查，目录按项检查）
     @discardableResult
     static func transfer(_ urls: [URL], into dir: URL, copying: Bool,
-                         progress: ((TransferProgressUpdate) -> Void)? = nil) -> DropResult {
+                         progress: ((TransferProgressUpdate) -> Void)? = nil,
+                         cancellation: TransferCancellation? = nil) -> DropResult {
         var result = DropResult()
         // 网络位置是虚拟目录：任何拖入都忽略（否则会试图往 /Network 或 smb:// 地址搬文件）
         guard !NetworkView.applies(to: dir), dir.isFileURL else { return result }
@@ -182,10 +187,19 @@ extension FileActions {
         /// 搬过来的东西从哪来（撤销用）
         var movedFrom: [(dest: URL, source: URL)] = []
         let tracker: TransferProgressTracker? = progress.map {
-            TransferProgressTracker(urls: urls, callback: $0)
+            TransferProgressTracker(urls: urls, cancellation: cancellation, callback: $0)
+        }
+        if cancellation?.isCancelled == true {
+            tracker?.finish()
+            result.cancelled = true
+            return result
         }
 
         for u in urls {
+            if cancellation?.isCancelled == true {
+                result.cancelled = true
+                break
+            }
             let src = u.standardizedFileURL
             guard seen.insert(src).inserted else { continue }
             guard fm.fileExists(atPath: src.path) else {
@@ -202,14 +216,22 @@ extension FileActions {
             let dest = FileNaming.availableURL(for: src, in: dir)
             do {
                 if copying {
-                    try TransferEngine.copyItem(from: src, to: dest, reporter: tracker)
+                    try TransferEngine.copyItem(from: src, to: dest, reporter: tracker,
+                                                cancellation: cancellation)
                 } else {
-                    try TransferEngine.moveItem(from: src, to: dest, reporter: tracker)
+                    try TransferEngine.moveItem(from: src, to: dest, reporter: tracker,
+                                                cancellation: cancellation)
                     movedFrom.append((dest, src))
                     result.affectedDirs.insert(src.deletingLastPathComponent().standardizedFileURL)
                 }
                 result.moved.append(dest)
                 result.affectedDirs.insert(dir.standardizedFileURL)
+            } catch is TransferCancelledError {
+                if fm.fileExists(atPath: dest.path), fm.fileExists(atPath: src.path) {
+                    try? fm.removeItem(at: dest)
+                }
+                result.cancelled = true
+                break
             } catch {
                 if fm.fileExists(atPath: dest.path), fm.fileExists(atPath: src.path) {
                     try? fm.removeItem(at: dest)

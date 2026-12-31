@@ -207,7 +207,15 @@ enum ContentDropExecutor {
     static func perform(_ providers: [NSItemProvider], into dest: URL, state: TabState) -> Bool {
         // 网络位置是虚拟目录，不接受任何文件拖入
         guard !NetworkView.applies(to: dest), dest.isFileURL else { return false }
-        // 本应用发起的拖拽：读自包含的整组路径 → **移动**
+        // ① 首选：当前拖拽剪贴板（本应用内部拖拽带着整组路径 + 移动意图；
+        //    provider 那层常读不到自定义类型，会误判成外部复制甚至读不到文件）
+        let drag = DragPasteboard.currentDrag()
+        if !drag.urls.isEmpty {
+            let job = TransferCenter.shared.startDrop(urls: drag.urls, into: dest,
+                                                      copying: !drag.isInternal, owner: state)
+            return job != nil
+        }
+        // ② 本应用发起的拖拽（旧 provider 链路）：读自包含的整组路径 → **移动**
         if let withPaths = providers.first(where: {
             $0.registeredTypeIdentifiers.contains(FileActions.dragPathsType)
         }) {

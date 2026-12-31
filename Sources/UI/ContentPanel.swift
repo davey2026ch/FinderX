@@ -23,7 +23,15 @@ struct ContentPanel: View {
 
             Group {
                 if tab.displayed.isEmpty {
+                    // 空目录 / 筛选后为空：显示 EmptyState 时没有 IconsView/ListView 里的
+                    // DropZone，必须在这里补一个 AppKit 投放层，否则拖进来的文件"没反应"
+                    // （只有复制粘贴能成功）。
                     EmptyState(tab: tab)
+                        .background(
+                            DropZoneOverlay(directory: tab.listingURL,
+                                            resolveDestination: nil,
+                                            owner: state)
+                        )
                 } else if tab.viewMode == .icons {
                     IconsView(state: state, tab: tab, renamingURL: $tab.renamingURL, renameDraft: $tab.renameDraft)
                 } else {

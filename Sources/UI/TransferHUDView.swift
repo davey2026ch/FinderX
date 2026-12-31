@@ -39,7 +39,7 @@ struct TransferHUDView: View {
             .frame(width: 320, alignment: .trailing)
             .animation(.easeOut(duration: 0.16), value: myJobs.map(\.id))
             .animation(.easeOut(duration: 0.16), value: myNotices.map(\.id))
-            .allowsHitTesting(!myNotices.isEmpty)
+            .allowsHitTesting(true)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("transfer.hud")
         }
@@ -51,13 +51,15 @@ struct TransferJobCardView: View {
     @ObservedObject var job: TransferJob
 
     var body: some View {
-        TransferJobCard(state: job.state)
+        TransferJobCard(state: job.state, onCancel: { job.cancel() })
     }
 }
 
 /// 进行中的任务卡：标题 + 百分比 + 进度条 + 当前文件 + 速度 + 已传/总量
 struct TransferJobCard: View {
     let state: TransferJobState
+    /// 点「取消」时调用（传 nil 不显示按钮，自检渲染用）
+    var onCancel: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -92,6 +94,21 @@ struct TransferJobCard: View {
                 Text(speedText)
                     .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                     .foregroundColor(Color(Theme.accent))
+                if let onCancel = onCancel {
+                    Button(action: onCancel) {
+                        Text(state.isCancelling ? "取消中…" : "取消")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(Color(Theme.textSecondary))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(Color(Theme.card)))
+                            .overlay(Capsule().stroke(Color(Theme.stroke), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(state.isCancelling)
+                    .accessibilityIdentifier("transfer.cancel")
+                    .accessibilityLabel("取消传输")
+                }
             }
 
             if state.totalBytes > 0 {
@@ -123,7 +140,9 @@ struct TransferJobCard: View {
                 .stroke(Color(Theme.stroke), lineWidth: 1)
         )
         .shadow(color: Color.black.opacity(0.16), radius: 10, x: 0, y: 4)
-        .accessibilityElement(children: .combine)
+        // contain：让「取消」按钮作为一个独立可点的辅助功能元素暴露出来
+        // （combine 会把整张卡合成一个元素，按钮在辅助功能里找不到）
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("transfer.job")
         .accessibilityLabel("\(state.title) \(state.percentText)")
         .accessibilityValue("\(subtitle) \(speedText)")
@@ -220,6 +239,7 @@ struct TransferNoticeBanner: View {
         case .warning: return "exclamationmark.triangle.fill"
         case .failure: return "xmark.octagon.fill"
         case .info: return "info.circle.fill"
+        case .cancelled: return "xmark.circle.fill"
         }
     }
 
@@ -229,6 +249,7 @@ struct TransferNoticeBanner: View {
         case .warning: return Color(nsColor: .systemOrange)
         case .failure: return Color(Theme.danger)
         case .info: return Color(Theme.accent)
+        case .cancelled: return Color(Theme.textSecondary)
         }
     }
 }
