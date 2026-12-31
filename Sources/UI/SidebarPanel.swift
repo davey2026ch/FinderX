@@ -237,9 +237,7 @@ struct SidebarPanel: View {
                              action: @escaping () -> Void) -> some View {
         SidebarRow(icon: icon, title: title, color: color, selected: selected,
                    help: help, action: action)
-            .dropTarget(into: target) { result in
-                state.refreshTabs(around: result.affectedDirs)
-            }
+            .dropTarget(into: target, owner: state)
     }
 
     private var locations: [SidebarLocation] {

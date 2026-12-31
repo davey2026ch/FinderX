@@ -43,7 +43,6 @@ final class SelfTests {
 
     func execute() -> Int {
         defer { try? fm.removeItem(at: tmp) }
-
         testPathParsing()
         testListingAndMetadata()
         testSorting()
@@ -135,6 +134,7 @@ final class SelfTests {
         testExternalVolumesInSidebar()
         testNetworkLocation()
         testRecentsPrivacy()
+        testTransferProgressAndRefresh()
 
         print("\n----------------------------------------")
         print("通过 \(passes) 项，失败 \(failures.count) 项")

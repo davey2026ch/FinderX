@@ -246,10 +246,7 @@ struct IconsView: View {
                     // 落点在窗口坐标系（左下原点）；itemFrames 用 .global（左上原点）
                     destinationFolder(at: windowPoint)
                 },
-                onFinish: { result in
-                    state.refreshTabs(around: result.affectedDirs)
-                    tab.reload(force: true)
-                }
+                owner: state
             )
         )
         .onReceive(NotificationCenter.default.publisher(for: .finderxClipboardChanged)) { _ in

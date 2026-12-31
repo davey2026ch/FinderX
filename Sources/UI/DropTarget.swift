@@ -16,7 +16,9 @@ import UniformTypeIdentifiers
 struct DropTargetModifier: ViewModifier {
     /// 投放目标目录
     let directory: URL
-    /// 投放过后的回调（用于刷新界面）
+    /// 所属窗口状态（完成后由它统一刷新相关标签页）
+    var owner: TabState? = nil
+    /// 投放过后的回调（完成后才调用）
     var onFinish: ((FileActions.DropResult) -> Void)?
     /// 是否高亮（拖拽悬停中）
     @State private var isTargeted = false
@@ -41,11 +43,13 @@ struct DropTargetModifier: ViewModifier {
         //    NSItemProvider 那一层读不出来 —— 拖到文件夹图标上"没反应"就是这个原因）
         let drag = DragPasteboard.currentDrag()
         if !drag.urls.isEmpty {
-            let result = drag.isInternal
-                ? FileActions.moveItems(drag.urls, into: directory)
-                : FileActions.copyItems(drag.urls, into: directory)
-            onFinish?(result)
-            return true
+            // 交给传输中心：后台搬运 + 进度条 + 完成提示 + 自动刷新
+            let job = TransferCenter.shared.startDrop(urls: drag.urls, into: directory,
+                                                      copying: !drag.isInternal,
+                                                      owner: owner) { result in
+                onFinish?(result)
+            }
+            return job != nil
         }
 
         guard !providers.isEmpty else { return false }
@@ -59,8 +63,10 @@ struct DropTargetModifier: ViewModifier {
                 guard let urls = urls else { return }
                 let real = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
                 guard !real.isEmpty else { return }
-                let result = FileActions.moveItems(real, into: directory)
-                onFinish?(result)
+                _ = TransferCenter.shared.startDrop(urls: real, into: directory,
+                                                    copying: false, owner: owner) { result in
+                    onFinish?(result)
+                }
             }
             return true
         }
@@ -85,8 +91,10 @@ struct DropTargetModifier: ViewModifier {
             guard !collected.isEmpty else { return }
             let real = collected.filter { FileManager.default.fileExists(atPath: $0.path) }
             guard !real.isEmpty else { return }
-            let result = FileActions.copyItems(real, into: directory)
-            onFinish?(result)
+            _ = TransferCenter.shared.startDrop(urls: real, into: directory,
+                                                copying: true, owner: owner) { result in
+                onFinish?(result)
+            }
         }
         return true
     }
@@ -94,9 +102,9 @@ struct DropTargetModifier: ViewModifier {
 
 extension View {
     /// 让这个视图成为 directory 的投放目标（拖入 = 移动进去）
-    func dropTarget(into directory: URL,
+    func dropTarget(into directory: URL, owner: TabState? = nil,
                     onFinish: ((FileActions.DropResult) -> Void)? = nil) -> some View {
-        modifier(DropTargetModifier(directory: directory, onFinish: onFinish))
+        modifier(DropTargetModifier(directory: directory, owner: owner, onFinish: onFinish))
     }
 }
 
@@ -111,11 +119,8 @@ struct FolderDropIfNeeded: ViewModifier {
 
     func body(content: Content) -> some View {
         if item.isFolderLike {
-            content.dropTarget(into: item.url) { result in
-                // 源目录和目标目录的内容都变了，所有相关标签页一起刷新
-                tab.owner?.refreshTabs(around: result.affectedDirs)
-                tab.reload(force: true)
-            }
+            // 完成后由传输中心统一刷新源目录与目标目录的所有标签页
+            content.dropTarget(into: item.url, owner: tab.owner)
         } else {
             content
         }
@@ -163,12 +168,11 @@ struct ContentDropDelegate: DropDelegate {
         // 拖拽期间 `.drag` 剪贴板一直有效，从这里读最稳。
         let drag = DragPasteboard.currentDrag()
         if !drag.urls.isEmpty {
-            let result = drag.isInternal
-                ? FileActions.moveItems(drag.urls, into: dest)
-                : FileActions.copyItems(drag.urls, into: dest)
-            state.refreshTabs(around: result.affectedDirs)
-            for t in state.tabs { t.reload(force: true) }
-            return true
+            // 后台移动/复制：完成后传输中心自动刷新目标与源目录
+            let job = TransferCenter.shared.startDrop(urls: drag.urls, into: dest,
+                                                      copying: !drag.isInternal,
+                                                      owner: state)
+            return job != nil
         }
 
         // ② 兜底：老路径（provider 里带自定义类型的拖拽）
@@ -209,8 +213,8 @@ enum ContentDropExecutor {
         }) {
             FileActions.readPaths(withPaths) { urls in
                 guard let urls = urls, !urls.isEmpty else { return }
-                let result = FileActions.moveItems(urls, into: dest)
-                state.refreshTabs(around: result.affectedDirs)
+                _ = TransferCenter.shared.startDrop(urls: urls, into: dest,
+                                                    copying: false, owner: state)
             }
             return true
         }
@@ -238,10 +242,8 @@ enum ContentDropExecutor {
         guard handled else { return false }
         group.notify(queue: .main) {
             guard !collected.isEmpty else { return }
-            let result = isOurDrag
-                ? FileActions.moveItems(collected, into: dest)
-                : FileActions.copyItems(collected, into: dest)
-            state.refreshTabs(around: result.affectedDirs)
+            _ = TransferCenter.shared.startDrop(urls: collected, into: dest,
+                                                copying: !isOurDrag, owner: state)
         }
         return true
     }

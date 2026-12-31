@@ -62,7 +62,15 @@ final class TabState: ObservableObject {
 
     // MARK: - 标签操作
 
-    /// 执行粘贴（剪切→移动 / 复制→拷贝），并刷新所有受影响的目录。
+    /// 界面上的粘贴入口（⌘V / 右键菜单）：后台搬运 + 进度条 + 完成提示 + 自动刷新。
+    /// 同步版本 `performPaste` 保留给自检与旧调用点。
+    @discardableResult
+    func performPasteInteractive(into dir: URL) -> TransferJob? {
+        let isCut = FileActions.hasLivePendingCut() || FileActions.pasteboardIsCut()
+        return TransferCenter.shared.startPaste(into: dir, copy: !isCut, owner: self)
+    }
+
+    /// 执行粘贴（剪切→移动 / 复制→拷贝），并刷新所有受影响的目录（同步版本）。
     ///
     /// 移动会改变**源目录**内容，所以不能只刷新当前标签页 ——
     /// 否则用户还能看到已经被移走的文件，要手动刷新才消失。
@@ -110,6 +118,16 @@ final class TabState: ObservableObject {
         dirs.contains { d in
             PathUtil.sameDirectory(t.listingURL, d)
             || PathUtil.sameDirectory(t.listingURL, d.deletingLastPathComponent())
+        }
+    }
+
+    /// 刷新所有窗口里与 dirs 相关的标签页（找不到具体 owner 时用）
+    static func refreshEverywhere(around dirs: Set<URL>) {
+        guard !dirs.isEmpty else { return }
+        for state in allLiveStates {
+            for t in state.tabs where tabShowsAny(t, dirs: dirs) {
+                t.reload(force: true)
+            }
         }
     }
 

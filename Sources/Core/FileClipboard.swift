@@ -223,30 +223,62 @@ extension FileActions {
         var created: [URL] = []
         /// 涉及的源目录（移动后这些目录的内容变了，需要刷新界面）
         var affectedSourceDirs: Set<URL> = []
+        /// 失败（或不存在）的源项
+        var failed: [URL] = []
+        /// 失败原因（给完成提示用）
+        var failureMessages: [String] = []
+        /// 实际搬运的字节数（完成提示显示大小用）
+        var bytesMoved: Int64 = 0
     }
 
-    /// 把文件复制/移动到目标目录
+    /// 一次粘贴任务的准备结果：在主线程把剪贴板 / 剪切备份读好，再交给后台执行
+    struct PastePlan {
+        var urls: [URL]
+        var copy: Bool
+    }
+
+    /// 准备工作（必须在主线程）：读取要粘贴的路径，剪切时立即结束「待移动」状态。
+    ///
+    /// 剪切时优先用应用自己记的文件列表：剪贴板可能已经被截图等操作覆盖，
+    /// 这时仍应移动原来那批文件。剪切粘贴无论成败都必须结束"待移动"状态：
+    /// 文件已经不在了（被别的程序移走）时也要清，否则灰色状态会一直挂着。
+    static func preparePaste(copy: Bool) -> PastePlan {
+        var urls = pasteboardURLs()
+        if !copy, !cutFileBackup.isEmpty {
+            urls = cutFileBackup.filter { FileManager.default.fileExists(atPath: $0.path) }
+        }
+        if !copy { finishCutPaste() }
+        return PastePlan(urls: urls, copy: copy)
+    }
+
+    /// 把文件复制/移动到目标目录（同步版本，自检与旧入口使用）
     /// - Parameters:
     ///   - dir: 目标目录
     ///   - copy: true 复制；false 移动（剪切粘贴）
     @discardableResult
     static func paste(into dir: URL, copy: Bool) -> PasteResult {
-        // 网络位置是虚拟目录：不能把文件粘贴进去（剪贴板状态保持不动）
-        guard !NetworkView.applies(to: dir) else { return PasteResult() }
-        // 剪切时优先用应用自己记的文件列表：
-        // 剪贴板可能已经被截图等操作覆盖，这时仍应移动原来那批文件。
-        var urls = pasteboardURLs()
-        if !copy, !cutFileBackup.isEmpty {
-            urls = cutFileBackup.filter { FileManager.default.fileExists(atPath: $0.path) }
-        }
+        let plan = preparePaste(copy: copy)
+        return executePaste(plan: plan, into: dir, presentErrors: true, progress: nil)
+    }
+
+    /// 执行已准备好的粘贴（可在后台线程运行）。
+    /// - Parameter progress: 进度回调（在调用线程上触发）
+    @discardableResult
+    static func executePaste(plan: PastePlan, into dir: URL,
+                             presentErrors: Bool = true,
+                             progress: ((TransferProgressUpdate) -> Void)? = nil) -> PasteResult {
+        // 网络位置是虚拟目录：不能把文件粘贴进去
+        guard !NetworkView.applies(to: dir), dir.isFileURL else { return PasteResult() }
+        let urls = plan.urls
+        let copy = plan.copy
         var result = PasteResult()
-        // 剪切粘贴无论成败都必须结束"待移动"状态：
-        // 文件已经不在了（被别的程序移走）时也要清，否则灰色状态会一直挂着。
-        if !copy { finishCutPaste() }
         guard !urls.isEmpty else { return result }
         let fm = FileManager.default
         /// 记录"搬过来的东西从哪来"，撤销时按原路搬回去
         var movedFrom: [(dest: URL, source: URL)] = []
+        let tracker: TransferProgressTracker? = progress.map {
+            TransferProgressTracker(urls: urls, callback: $0)
+        }
 
         for u in urls {
             let sameDir = PathUtil.sameDirectory(u.deletingLastPathComponent(), dir)
@@ -259,18 +291,30 @@ extension FileActions {
             let dest = FileNaming.availableURL(for: u, in: dir)
             do {
                 if isMove {
-                    try fm.moveItem(at: u, to: dest)
+                    try TransferEngine.moveItem(from: u, to: dest, reporter: tracker)
                     movedFrom.append((dest, u))
                     // 移动成功：源目录内容变了，必须刷新
                     result.affectedSourceDirs.insert(u.deletingLastPathComponent().standardizedFileURL)
                 } else {
-                    try fm.copyItem(at: u, to: dest)
+                    try TransferEngine.copyItem(from: u, to: dest, reporter: tracker)
                 }
                 result.created.append(dest)
             } catch {
-                presentError(error, title: isMove ? "移动失败" : "粘贴失败")
+                // 清掉可能留下的半成品（availableURL 已保证目标原本不存在）
+                if fm.fileExists(atPath: dest.path), fm.fileExists(atPath: u.path) {
+                    try? fm.removeItem(at: dest)
+                }
+                result.failed.append(u)
+                result.failureMessages.append("「\(u.lastPathComponent)」\(error.localizedDescription)")
+                if presentErrors {
+                    let show = { presentError(error, title: isMove ? "移动失败" : "粘贴失败") }
+                    if Thread.isMainThread { show() } else { DispatchQueue.main.async(execute: show) }
+                }
             }
         }
+        tracker?.finish()
+        result.bytesMoved = tracker?.completedBytes ?? 0
+
         // 记一步撤销：复制 = 删掉粘贴出来的；移动 = 把文件搬回原目录
         if !result.created.isEmpty {
             let created = result.created
@@ -287,7 +331,13 @@ extension FileActions {
                 }
             }
         }
-        NotificationCenter.default.post(name: .finderxClipboardChanged, object: nil)
+        postClipboardChangedOnMain()
         return result
+    }
+
+    /// 剪贴板状态变化通知：后台执行时也要回到主线程投递（界面观察者更新 UI）
+    static func postClipboardChangedOnMain() {
+        let post = { NotificationCenter.default.post(name: .finderxClipboardChanged, object: nil) }
+        if Thread.isMainThread { post() } else { DispatchQueue.main.async(execute: post) }
     }
 }

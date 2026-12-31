@@ -188,7 +188,7 @@ extension AppDelegate {
         }
         guard let wc = activeWC(), let tab = wc.state.selectedTab else { return }
         // 剪切→移动，否则复制；内部会刷新目标目录和所有受影响的源目录
-        wc.state.performPaste(into: tab.listingURL)
+        wc.state.performPasteInteractive(into: tab.listingURL)
     }
 
     // MARK: 路径

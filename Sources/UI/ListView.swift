@@ -145,10 +145,7 @@ struct ListView: View {
                 resolveDestination: { windowPoint in
                     destinationFolderRow(at: windowPoint)
                 },
-                onFinish: { result in
-                    state.refreshTabs(around: result.affectedDirs)
-                    tab.reload(force: true)
-                }
+                owner: state
             )
         )
         .onReceive(NotificationCenter.default.publisher(for: .finderxClipboardChanged)) { _ in

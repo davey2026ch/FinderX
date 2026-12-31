@@ -13,11 +13,9 @@ enum TabBarDropHelper {
         // 先读拖拽剪贴板（provider 那层读不到本应用写的路径）
         let drag = DragPasteboard.currentDrag()
         if !drag.urls.isEmpty {
-            let result = drag.isInternal
-                ? FileActions.moveItems(drag.urls, into: tab.listingURL)
-                : FileActions.copyItems(drag.urls, into: tab.listingURL)
-            state.refreshTabs(around: result.affectedDirs)
-            return true
+            let job = TransferCenter.shared.startDrop(urls: drag.urls, into: tab.listingURL,
+                                                      copying: !drag.isInternal, owner: state)
+            return job != nil
         }
         return ContentDropExecutor.perform(providers, into: tab.listingURL, state: state)
     }

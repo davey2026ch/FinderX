@@ -61,7 +61,7 @@ struct KeyboardHandler: ViewModifier {
     /// 内容区拿到键盘事件后的统一处理。
     ///
     /// ⚠️ 这里是 ⌘V 的**第二条入口**（第一条是菜单栏「粘贴」）。
-    /// 两条路必须走同一个粘贴逻辑（`TabState.performPaste`）：
+    /// 两条路必须走同一个粘贴逻辑（`TabState.performPasteInteractive`）：
     /// 曾经这里直接调 `FileActions.paste(copy: true)`，于是剪切后按 ⌘V
     /// 永远是"复制"—— 源文件没被移走、灰色也不清，目录里还堆出一堆「xxx 2」副本。
     /// 自检会直接调用这个方法（构造 ⌘V 事件）来守住这条路径。
@@ -177,7 +177,7 @@ struct KeyboardHandler: ViewModifier {
         case "v":
             // 剪切 → 移动并清掉灰色；复制 → 拷贝。内部会刷新目标目录和所有受影响的源目录
             // （网络位置是虚拟目录，粘贴为空操作，FileClipboard 已拦截）
-            state.performPaste(into: tab.listingURL)
+            state.performPasteInteractive(into: tab.listingURL)
             return true
         case "o":
             if let p = tab.primarySelection {

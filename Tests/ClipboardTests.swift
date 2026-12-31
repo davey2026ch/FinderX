@@ -343,6 +343,15 @@ extension SelfTests {
     /// testKeyboardPaste
     func testKeyboardPaste() {
         print("\n=== 12p. 内容区按 ⌘V 粘贴（键盘快捷键这条路必须与菜单「粘贴」一致） ===")
+        // ⌘V 现在走传输中心的后台任务；自检里主队列异步回调不可靠，
+        // 切到同步测试模式跑完整条路径（搬运 + 提示 + 刷新），以便断言真实结果。
+        let prevSync = TransferCenter.shared.runSynchronouslyForTest
+        TransferCenter.shared.runSynchronouslyForTest = true
+        TransferCenter.shared.resetForTest()
+        defer {
+            TransferCenter.shared.runSynchronouslyForTest = prevSync
+            TransferCenter.shared.resetForTest()
+        }
         do {
             let base = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("fx-cut6")
             let src = base.appendingPathComponent("src")
@@ -399,7 +408,9 @@ extension SelfTests {
             pump(0.8)
             _ = KeyboardHandler.handleKeyEvent(cmdKey("v", keyCode: 9), state: state, tab: t)
             pump(0.8)
-            check("⌘V 复制粘贴：目标里有文件", FileManager.default.fileExists(atPath: dst.appendingPathComponent("copyme.txt").path))
+            let copyTarget = dst.appendingPathComponent("copyme.txt")
+            let copyExists = FileManager.default.fileExists(atPath: copyTarget.path)
+            check("⌘V 复制粘贴：目标里有文件", copyExists)
             check("⌘V 复制粘贴：源文件仍在", FileManager.default.fileExists(atPath: g.path))
             try? FileManager.default.removeItem(at: base)
         }

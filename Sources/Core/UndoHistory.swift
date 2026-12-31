@@ -36,8 +36,14 @@ final class UndoHistory: ObservableObject {
     /// 右键菜单里那一行文字：「撤销 重命名「a.txt」」/「撤销」
     var menuTitle: String { canUndo ? "撤销 \(lastTitle)" : "撤销" }
 
-    /// 记一步操作
+    /// 记一步操作（后台线程传输完成时也能调用：自动切回主线程改 @Published）
     func record(_ title: String, revert: @escaping () -> Void) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.sync { [weak self] in
+                self?.record(title, revert: revert)
+            }
+            return
+        }
         stack.append(UndoAction(title: title, revert: revert))
         if stack.count > Self.limit {
             stack.removeFirst(stack.count - Self.limit)

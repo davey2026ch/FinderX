@@ -9,12 +9,15 @@ struct DropZoneOverlay: NSViewRepresentable {
     /// 落点判定：传入拖拽的屏幕坐标，返回真正应该投放到的目录
     /// （用于"拖到某个文件夹图标上 → 进那个文件夹"，而不是一律进当前目录）
     var resolveDestination: ((CGPoint) -> URL)?
+    /// 所属窗口状态（完成后由传输中心刷新相关标签页）
+    var owner: TabState? = nil
     /// 完成后回调
     var onFinish: ((FileActions.DropResult) -> Void)?
 
     func makeNSView(context: Context) -> NSView {
         let v = DropZoneNSView()
         v.directory = directory
+        v.owner = owner
         v.resolveDestination = resolveDestination
         v.onFinish = onFinish
         return v
@@ -23,6 +26,7 @@ struct DropZoneOverlay: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {
         guard let v = nsView as? DropZoneNSView else { return }
         v.directory = directory
+        v.owner = owner
         v.resolveDestination = resolveDestination
         v.onFinish = onFinish
     }
@@ -30,6 +34,7 @@ struct DropZoneOverlay: NSViewRepresentable {
 
 final class DropZoneNSView: NSView {
     var directory: URL = URL(fileURLWithPath: "/")
+    var owner: TabState?
     var resolveDestination: ((CGPoint) -> URL)?
     var onFinish: ((FileActions.DropResult) -> Void)?
 
@@ -89,16 +94,14 @@ final class DropZoneNSView: NSView {
         let windowPoint = convert(sender.draggingLocation, from: nil)
         let dest = resolveDestination?(windowPoint) ?? directory
 
-        let result: FileActions.DropResult
-        if DragPasteboard.isInternal(sender) {
-            // 本应用内部拖拽 → 移动
-            result = FileActions.moveItems(urls, into: dest)
-        } else {
-            // 外部拖入（访达等）→ 复制，与访达一致
-            result = FileActions.copyItems(urls, into: dest)
+        // 本应用内部拖拽 → 移动；外部拖入（访达等）→ 复制（与访达一致）
+        // 后台搬运 + 进度条 + 完成提示；完成后传输中心自动刷新目标与源目录
+        let job = TransferCenter.shared.startDrop(urls: urls, into: dest,
+                                                  copying: !DragPasteboard.isInternal(sender),
+                                                  owner: owner) { [weak self] result in
+            self?.onFinish?(result)
         }
-        onFinish?(result)
-        return !result.moved.isEmpty
+        return job != nil
     }
 
     /// 决定显示"移动"还是"复制"光标

@@ -99,15 +99,11 @@ final class WindowDropHost: NSView {
         // 落到哪个标签页：用窗口坐标判断鼠标在哪个窗口；目录就用该窗口当前选中的标签
         guard let dest = state.selectedTab?.listingURL else { return false }
 
-        let result: FileActions.DropResult
-        if DragPasteboard.isInternal(sender) {
-            result = FileActions.moveItems(urls, into: dest)
-        } else {
-            result = FileActions.copyItems(urls, into: dest)
-        }
-        state.refreshTabs(around: result.affectedDirs)
-        for t in state.tabs { t.reload(force: true) }
-        return !result.moved.isEmpty
+        // 后台搬运 + 进度条 + 完成提示；完成后传输中心统一刷新目标与源目录
+        let job = TransferCenter.shared.startDrop(urls: urls, into: dest,
+                                                  copying: !DragPasteboard.isInternal(sender),
+                                                  owner: state)
+        return job != nil
     }
 
     /// 拖拽落点是否落在「收藏夹那一行」。

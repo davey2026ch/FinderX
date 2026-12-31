@@ -42,6 +42,12 @@ struct ContentPanel: View {
             // 撤销历史变了：重绘，右键菜单里的「撤销 XXX」才会跟着变
             refreshToken += 1
         }
+        // 传输进度卡 / 完成提示浮在内容区右上角（不挡其他点击）
+        .overlay(alignment: .topTrailing) {
+            TransferHUDView(ownerID: ObjectIdentifier(state))
+                .padding(.top, 10)
+                .padding(.trailing, 12)
+        }
         // 拖文件悬停在内容区上时给出视觉反馈：边框高亮 + 顶部提示，
         // 让用户确切知道"松手会移到这里"
         .overlay(alignment: .top) {
@@ -113,7 +119,7 @@ struct ContentPanel: View {
                 // 所以这里的「粘贴」项会随剪切状态自动变灰 / 恢复
                 Button("粘贴") {
                     // 内部会刷新目标目录与所有受影响的源目录
-                    state.performPaste(into: tab.listingURL)
+                    state.performPasteInteractive(into: tab.listingURL)
                 }
                 .disabled(!RowActions.canPaste(tab: tab))
                 Divider()
@@ -316,7 +322,7 @@ enum RowActions {
                 Divider()
                 // 粘贴到「被右键的那个文件夹里」——对着文件夹右键粘贴，比先打开再粘贴顺手
                 Button("粘贴到此文件夹") {
-                    state.performPaste(into: single.url)
+                    state.performPasteInteractive(into: single.url)
                 }
                 .disabled(!RowActions.canPaste(tab: tab))
                 Divider()
@@ -353,7 +359,7 @@ enum RowActions {
         // 用户反馈在 A 标签页复制/剪切后，切到 B 标签页经常"右键没有粘贴按钮" ——
         // 因为点在文件上弹的是这份行菜单（以前只有空白处菜单才有粘贴）。
         Button("粘贴") {
-            state.performPaste(into: tab.listingURL)
+            state.performPasteInteractive(into: tab.listingURL)
         }
         .disabled(!RowActions.canPaste(tab: tab))
         Button("制作副本") { FileActions.duplicate(urls) }

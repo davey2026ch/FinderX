@@ -146,9 +146,15 @@ extension FileActions {
         var skipped: [URL] = []
         /// 内容发生变化的目录（源 + 目标），界面据此刷新
         var affectedDirs: Set<URL> = []
+        /// 真正失败（不存在 / 复制出错）的源项
+        var failed: [URL] = []
+        /// 失败原因（给完成提示用）
+        var failureMessages: [String] = []
+        /// 实际搬运的字节数（完成提示显示大小用）
+        var bytesMoved: Int64 = 0
     }
 
-    /// 把一批文件/文件夹移动到目标目录（拖放用）。
+    /// 把一批文件/文件夹移动到目标目录（拖放用，同步版本）。
     ///
     /// 与剪切粘贴的区别：拖放是**立即生效**的一步操作，不做「待移动」中间态。
     /// 同目录冲突时自动重命名（和粘贴保持一致，避免覆盖用户文件）。
@@ -163,8 +169,11 @@ extension FileActions {
         transfer(urls, into: dir, copying: true)
     }
 
-    /// 移动 / 复制的共同实现
-    private static func transfer(_ urls: [URL], into dir: URL, copying: Bool) -> DropResult {
+    /// 移动 / 复制的共同实现（可在后台线程运行）
+    /// - Parameter progress: 进度回调（在调用线程上触发）
+    @discardableResult
+    static func transfer(_ urls: [URL], into dir: URL, copying: Bool,
+                         progress: ((TransferProgressUpdate) -> Void)? = nil) -> DropResult {
         var result = DropResult()
         // 网络位置是虚拟目录：任何拖入都忽略（否则会试图往 /Network 或 smb:// 地址搬文件）
         guard !NetworkView.applies(to: dir), dir.isFileURL else { return result }
@@ -172,11 +181,19 @@ extension FileActions {
         var seen = Set<URL>()
         /// 搬过来的东西从哪来（撤销用）
         var movedFrom: [(dest: URL, source: URL)] = []
+        let tracker: TransferProgressTracker? = progress.map {
+            TransferProgressTracker(urls: urls, callback: $0)
+        }
 
         for u in urls {
             let src = u.standardizedFileURL
             guard seen.insert(src).inserted else { continue }
-            guard fm.fileExists(atPath: src.path) else { result.skipped.append(u); continue }
+            guard fm.fileExists(atPath: src.path) else {
+                result.skipped.append(u)
+                result.failed.append(u)
+                result.failureMessages.append("「\(u.lastPathComponent)」已不存在")
+                continue
+            }
             if !copying, !canMove(src, into: dir) {
                 result.skipped.append(u)
                 continue
@@ -185,18 +202,26 @@ extension FileActions {
             let dest = FileNaming.availableURL(for: src, in: dir)
             do {
                 if copying {
-                    try fm.copyItem(at: src, to: dest)
+                    try TransferEngine.copyItem(from: src, to: dest, reporter: tracker)
                 } else {
-                    try fm.moveItem(at: src, to: dest)
+                    try TransferEngine.moveItem(from: src, to: dest, reporter: tracker)
                     movedFrom.append((dest, src))
                     result.affectedDirs.insert(src.deletingLastPathComponent().standardizedFileURL)
                 }
                 result.moved.append(dest)
                 result.affectedDirs.insert(dir.standardizedFileURL)
             } catch {
+                if fm.fileExists(atPath: dest.path), fm.fileExists(atPath: src.path) {
+                    try? fm.removeItem(at: dest)
+                }
                 result.skipped.append(u)
+                result.failed.append(u)
+                result.failureMessages.append("「\(u.lastPathComponent)」\(error.localizedDescription)")
             }
         }
+        tracker?.finish()
+        result.bytesMoved = tracker?.completedBytes ?? 0
+
         if !result.moved.isEmpty {
             let created = result.moved
             let moved = movedFrom
@@ -215,7 +240,7 @@ extension FileActions {
                     for p in moved { UndoSupport.moveBack(p.dest, to: p.source) }
                 }
             }
-            NotificationCenter.default.post(name: .finderxClipboardChanged, object: nil)
+            postClipboardChangedOnMain()
         }
         return result
     }
